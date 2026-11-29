@@ -7,8 +7,8 @@ import AdminLessonMilestone from './AdminLessonMilestone.vue';
 
 type Category = { id: number; name: string; deleted_at: string | null };
 type Lesson = { id: number; category_id: number; title: string; description: string | null; video_stream_url: string | null; thumbnail_url: string | null; duration_seconds: number | null; sort_order: number; is_published: boolean; deleted_at: string | null; progress_count: number; category?: Category };
-type SubtitleVersion = { operation_id: number; language: 'en' | 'fil'; version_id: string; approved_at: string | null; is_current: boolean; download_url: string };
-type SubtitleWorkflow = { processing_method?: string; preparations: any[]; transcripts: any[]; alignments: any[]; translations: any[] };
+type SubtitleVersion = { operation_id?: number | null; generation_uuid?: string | null; language: 'en' | 'fil'; version_id: string; approved_at: string | null; is_current: boolean; download_url: string };
+type SubtitleWorkflow = { processing_method?: string; generation?: { uuid: string; status: string; processing_method: string; expected_chunk_count: number; registered_chunk_count: number; succeeded_chunk_count: number; failed_chunk_count: number; error_code?: string | null; error_message?: string | null; approved_version_uuid?: string | null; filipino_version_uuid?: string | null } | null; preparations: any[]; transcripts: any[]; alignments: any[]; translations: any[] };
 const MAX_VIDEO_SIZE_BYTES = 1000 * 1024 * 1024;
 const processingMethodLabel = (method: string) => ({
   whisperx_standard: 'WhisperX standard',
@@ -34,6 +34,7 @@ const alignmentCueDrafts = reactive<Record<number, SubtitleCue[]>>({}), alignmen
 const alignmentSectionIndexes = reactive<Record<number, number>>({}), translationSectionIndexes = reactive<Record<number, number>>({});
 const alignmentVisitedSections = reactive<Record<number, number[]>>({}), translationVisitedSections = reactive<Record<number, number[]>>({});
 const englishSourceCues = reactive<Record<number, SubtitleCue[] | null>>({});
+const generationEnglishSrt = ref(''), generationEnglishSrtServer = ref(''), generationEnglishSrtUuid = ref('');
 const subtitleDraftSaving = reactive<Record<string, boolean>>({});
 const englishSourceLoads = new Set<number>();
 let subtitlePoll: ReturnType<typeof setTimeout> | null = null;
@@ -179,6 +180,10 @@ function sourceEnglishText(translationId: number, cueIndex: number) {
 async function loadEnglishSourceCues(translation: any) {
   const id = Number(translation.operation_id);
   if (englishSourceLoads.has(id) || englishSourceCues[id] !== undefined) return;
+  if (translation.generation_uuid && Array.isArray(translation.source_english_cues)) {
+    englishSourceCues[id] = structuredClone(translation.source_english_cues);
+    return;
+  }
   englishSourceLoads.add(id);
   try {
     const version = subtitleVersions.value.find(item => item.operation_id === Number(translation.source_alignment_operation_id)
@@ -198,7 +203,8 @@ function isTranslationDraftDirty(id: number) { return translationCueDrafts[id] ?
 function hasUnsavedSubtitleEdits() {
   return Object.keys(transcriptDrafts).some(key => transcriptDrafts[Number(key)] !== transcriptServerValues[Number(key)])
     || Object.keys(alignmentSrtDrafts).some(key => isAlignmentDraftDirty(Number(key)))
-    || Object.keys(translationDrafts).some(key => isTranslationDraftDirty(Number(key)));
+    || Object.keys(translationDrafts).some(key => isTranslationDraftDirty(Number(key)))
+    || Boolean(generationEnglishSrtUuid.value && generationEnglishSrt.value !== generationEnglishSrtServer.value);
 }
 function warnBeforeUnload(event: BeforeUnloadEvent) {
   if (!hasUnsavedSubtitleEdits()) return;
@@ -269,6 +275,9 @@ async function refreshSubtitleWorkspace(manual = true) {
     ]);
     subtitleWorkflow.value = workflow;
     subtitleVersions.value = subtitles.subtitles || [];
+    if (generationEnglishSrtUuid.value && (workflow.generation?.uuid !== generationEnglishSrtUuid.value || workflow.generation?.status !== 'ready_for_review')) {
+      generationEnglishSrt.value = ''; generationEnglishSrtServer.value = ''; generationEnglishSrtUuid.value = '';
+    }
     for (const transcript of workflow.transcripts || []) {
       reconcileServerDraft(transcriptDrafts, transcriptServerValues, transcript.operation_id, transcript.text || '');
     }
@@ -317,11 +326,52 @@ async function openSubtitleWorkspace(lesson: Lesson) {
   stopSubtitlePolling();
   subtitleLesson.value = lesson; subtitleLessonId.value = String(lesson.id); subtitleWorkflow.value = null;
   workflowError.value = ''; workflowNotice.value = ''; workflowWarning.value = ''; workflowBusy.value = false; subtitlePollFailures = 0;
+  generationEnglishSrt.value = ''; generationEnglishSrtServer.value = ''; generationEnglishSrtUuid.value = '';
   await refreshSubtitleWorkspace();
 }
 function closeSubtitleWorkspace(confirmed = false) {
   if (!confirmed && hasUnsavedSubtitleEdits() && !window.confirm('You have unsaved subtitle edits. Leave this workspace and discard those edits?')) return;
   stopSubtitlePolling(); subtitleLesson.value = null; subtitleWorkflow.value = null; subtitleLessonId.value = '';
+  generationEnglishSrt.value = ''; generationEnglishSrtServer.value = ''; generationEnglishSrtUuid.value = '';
+}
+async function loadGenerationEnglishReview() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!subtitleLesson.value || generation?.status !== 'ready_for_review') return;
+  workflowError.value = '';
+  try {
+    const review = await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${generation.uuid}/review`);
+    generationEnglishSrtUuid.value = generation.uuid;
+    generationEnglishSrt.value = review.draft_srt_text || review.srt_text;
+    generationEnglishSrtServer.value = review.draft_srt_text || review.srt_text;
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+}
+async function saveGenerationEnglishDraft() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!subtitleLesson.value || !generation || generationEnglishSrtUuid.value !== generation.uuid || subtitleDraftSaving.generationDraft) return;
+  subtitleDraftSaving.generationDraft = true; workflowError.value = '';
+  try {
+    await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${generation.uuid}/draft`, 'PUT', { srt_text: generationEnglishSrt.value });
+    generationEnglishSrtServer.value = generationEnglishSrt.value;
+    workflowNotice.value = 'English SRT draft saved. Cue indexes and timestamps remain fixed.';
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { subtitleDraftSaving.generationDraft = false; }
+}
+async function approveGenerationEnglish() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!subtitleLesson.value || generation?.status !== 'ready_for_review' || generationEnglishSrtUuid.value !== generation.uuid || subtitleDraftSaving.generationApprove) return;
+  subtitleDraftSaving.generationApprove = true; workflowError.value = '';
+  try {
+    await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${generation.uuid}/approve`, 'POST', { srt_text: generationEnglishSrt.value });
+    workflowNotice.value = 'Complete lesson English subtitles approved.';
+    await refreshSubtitleWorkspace();
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { subtitleDraftSaving.generationApprove = false; }
+}
+function approvedGenerationDownloadUrl() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!generation?.approved_version_uuid) return undefined;
+  return subtitleVersions.value.find(version => version.generation_uuid === generation.uuid
+    && version.version_id === generation.approved_version_uuid)?.download_url;
 }
 async function generateEnglishTranscript() {
   if (!subtitleLesson.value || workflowBusy.value) return;
@@ -398,11 +448,31 @@ async function generateFilipinoTranslation(transcriptId: number, alignmentId: nu
   catch (caught) { workflowError.value = (caught as Error).message; }
   finally { workflowBusy.value = false; }
 }
+async function generateGenerationFilipinoTranslation() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!subtitleLesson.value || !generation?.uuid || !generation.approved_version_uuid) return;
+  if (!window.confirm('Queue a Filipino translation from the currently approved English subtitles? The assigned provider may charge for translation.')) return;
+  workflowBusy.value = true; workflowError.value = '';
+  try {
+    await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${generation.uuid}/filipino-translations`, 'POST', { english_version_uuid: generation.approved_version_uuid });
+    workflowNotice.value = 'Filipino translation queued from the approved English generation.';
+    await refreshSubtitleWorkspace();
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { workflowBusy.value = false; }
+}
 async function saveFilipinoTranslation(translationId: number) {
   if (!subtitleLesson.value || subtitleDraftSaving[`translation-${translationId}`]) return;
   subtitleDraftSaving[`translation-${translationId}`] = true;
   try {
     const cues = translationCueDrafts[translationId];
+    const translation = subtitleWorkflow.value?.translations.find(item => Number(item.operation_id) === translationId);
+    if (translation?.generation_uuid && cues?.length) {
+      await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${translation.generation_uuid}/filipino-translations/${translationId}/draft`, 'PUT', { srt_text: renderSubtitleSrt(cues) });
+      translationCueServerValues[translationId] = JSON.stringify(cues);
+      workflowNotice.value = 'Filipino subtitle changes saved as a private generation draft.';
+      await refreshSubtitleWorkspace();
+      return;
+    }
     await request(`/api/admin/lessons/${subtitleLesson.value.id}/translations/${translationId}/draft`, 'PUT', cues?.length ? { cues: cues.map(({ index, text }) => ({ index, text })) } : { text: translationDrafts[translationId] });
     if (cues?.length) translationCueServerValues[translationId] = JSON.stringify(cues);
     else translationServerValues[translationId] = translationDrafts[translationId];
@@ -422,6 +492,14 @@ async function approveFilipinoSubtitle(translationId: number) {
   if (file && body instanceof FormData) body.append('srt_file', file);
   try {
     const cues = translationCueDrafts[translationId];
+    const translation = subtitleWorkflow.value?.translations.find(item => Number(item.operation_id) === translationId);
+    if (translation?.generation_uuid && cues?.length) {
+      const generationUrl = `/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${translation.generation_uuid}/filipino-translations/${translationId}`;
+      await request(`${generationUrl}/draft`, 'PUT', { srt_text: renderSubtitleSrt(cues) });
+      await request(`${generationUrl}/approve`, 'POST', body);
+      delete subtitleFiles[translationId]; workflowNotice.value = 'Filipino subtitle version approved.'; await refreshSubtitleWorkspace();
+      return;
+    }
     await request(`/api/admin/lessons/${subtitleLesson.value.id}/translations/${translationId}/draft`, 'PUT', cues?.length ? { cues: cues.map(({ index, text }) => ({ index, text })) } : { text: translationDrafts[translationId] });
     await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitles/${translationId}/fil/approve`, 'POST', body);
     delete subtitleFiles[translationId]; workflowNotice.value = 'Filipino subtitle version approved.'; await refreshSubtitleWorkspace();
@@ -477,7 +555,26 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         </article>
       </section>
 
-      <section class="lesson-list-panel subtitle-workflow-section">
+      <section v-if="subtitleWorkflow.generation" class="lesson-list-panel subtitle-workflow-section">
+        <div class="category-editor-heading"><div><h3>Complete lesson English subtitles</h3><p class="muted">This review uses the active generation’s validated lesson-wide SRT. Chunk results cannot be approved separately.</p></div><span class="category-state" :class="subtitleWorkflow.generation.status === 'english_approved' ? 'available' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'available' : subtitleWorkflow.generation.status === 'failed' || subtitleWorkflow.generation.status === 'superseded' ? 'unavailable' : 'archived'">{{ subtitleWorkflow.generation.status === 'english_approved' ? 'English approved' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'Ready for English review' : subtitleWorkflow.generation.status === 'failed' ? 'Generation failed' : subtitleWorkflow.generation.status === 'superseded' ? 'Superseded' : 'Generation processing' }}</span></div>
+        <small>Generation {{ subtitleWorkflow.generation.uuid }} · {{ subtitleWorkflow.generation.succeeded_chunk_count }}/{{ subtitleWorkflow.generation.expected_chunk_count }} chunks succeeded</small>
+        <p v-if="subtitleWorkflow.generation.error_message" class="student-error" role="alert">{{ subtitleWorkflow.generation.error_message }}</p>
+        <p v-if="subtitleWorkflow.generation.status !== 'ready_for_review' && subtitleWorkflow.generation.status !== 'english_approved' && !subtitleWorkflow.generation.error_message" class="muted">The complete lesson SRT will be available after every expected chunk succeeds validation.</p>
+        <button v-if="subtitleWorkflow.generation.status === 'ready_for_review' && generationEnglishSrtUuid !== subtitleWorkflow.generation.uuid" class="primary" type="button" :disabled="workflowLoading" @click="loadGenerationEnglishReview">Review complete lesson SRT</button>
+        <div v-if="subtitleWorkflow.generation.status === 'ready_for_review' && generationEnglishSrtUuid === subtitleWorkflow.generation.uuid" class="subtitle-operation-row">
+          <label class="subtitle-fallback-label" for="generation-english-srt">English SRT · edit text only</label>
+          <textarea id="generation-english-srt" v-model="generationEnglishSrt" class="subtitle-long-editor" rows="18" aria-label="Complete lesson English SRT"></textarea>
+          <small>Approval verifies every cue index and timestamp against the generated baseline.</small>
+          <div class="subtitle-actions"><button class="secondary-button" type="button" :disabled="subtitleDraftSaving.generationDraft" @click="saveGenerationEnglishDraft">{{ subtitleDraftSaving.generationDraft ? 'Saving…' : 'Save Changes' }}</button><button class="primary" type="button" :disabled="subtitleDraftSaving.generationApprove" @click="approveGenerationEnglish">{{ subtitleDraftSaving.generationApprove ? 'Approving…' : 'Approve English subtitles' }}</button></div>
+        </div>
+        <a v-if="subtitleWorkflow.generation.status === 'english_approved' && subtitleWorkflow.generation.approved_version_uuid" class="text-link" :href="approvedGenerationDownloadUrl()">Download approved English SRT</a>
+        <div v-if="subtitleWorkflow.generation.status === 'english_approved' && subtitleWorkflow.generation.approved_version_uuid" class="subtitle-actions">
+          <button class="primary" type="button" :disabled="workflowBusy" @click="generateGenerationFilipinoTranslation">{{ workflowBusy ? 'Queueing…' : 'Translate approved English subtitles into Filipino' }}</button>
+          <a v-if="subtitleWorkflow.generation.filipino_version_uuid" class="text-link" :href="`/api/admin/lessons/${subtitleLesson.id}/subtitle-generations/${subtitleWorkflow.generation.uuid}/filipino-versions/${subtitleWorkflow.generation.filipino_version_uuid}/download`">Download approved Filipino SRT</a>
+        </div>
+      </section>
+
+      <section v-if="!subtitleWorkflow.generation || subtitleWorkflow.generation.processing_method !== 'openai_whisper1'" class="lesson-list-panel subtitle-workflow-section">
         <div class="category-editor-heading"><div><h3>{{ isCombinedWhisper1() ? 'English subtitles & word timestamps' : 'English subtitles' }}</h3><p class="muted">{{ isCombinedWhisper1() ? 'Review and edit the Whisper-1 transcript and timestamps generated together. Approve the English subtitles before requesting Filipino translation.' : 'Review the timed SRT, edit if needed, then approve an immutable version.' }}</p></div></div>
         <p v-if="!subtitleWorkflow.alignments.length" class="category-empty-state">{{ isCombinedWhisper1() ? 'Transcribing audio and generating word timestamps...' : 'No timing jobs yet. Approve an English transcript, then run the selected subtitle processing method.' }}</p>
         <p v-if="isCombinedWhisper1() && subtitleWorkflow.alignments.some(item => item.processing_method === 'openai_whisper1' && item.status === 'succeeded' && item.timestamps_complete === true)" class="category-notice" role="status">English subtitles and word timestamps generated. Review and edit the subtitle draft before approval.</p>
@@ -519,7 +616,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         <div class="category-editor-heading"><div><h3>Filipino translation and subtitles</h3><p class="muted">Translation is based on an approved English transcript and only enabled after English subtitles are approved.</p></div></div>
         <p v-if="!subtitleWorkflow.translations.length" class="category-empty-state">No Filipino translations have been queued.</p>
         <article v-for="translation in subtitleWorkflow.translations" :key="translation.operation_id" class="subtitle-operation-row">
-          <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' ? 'unavailable' : 'archived'">{{ translation.approved ? 'Approved' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
+          <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' || translation.source_current === false ? 'unavailable' : 'archived'">{{ translation.source_current === false ? 'Outdated English source' : translation.approved ? 'Approved' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
           <small>Target language: {{ translation.target_language || 'Filipino (legacy target)' }}</small>
           <p v-if="translation.error_message" class="student-error">{{ translation.error_message }}</p>
           <div v-if="translation.cues?.length" class="subtitle-section-editor">
@@ -528,7 +625,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
               <label class="subtitle-section-picker">Go to section<select :value="translationSectionIndexes[translation.operation_id] ?? 0" @change="navigateSection(translation.operation_id, translationSections(translation.operation_id), translationSectionIndexes, translationVisitedSections, $event)"><option v-for="(section, sectionIndex) in translationSections(translation.operation_id)" :key="section.key" :value="sectionIndex">Section {{ sectionIndex + 1 }} · {{ section.range }}</option></select></label>
               <div class="subtitle-section-navigation"><button type="button" class="secondary-button" :disabled="(translationSectionIndexes[translation.operation_id] ?? 0) <= 0" @click="navigateSection(translation.operation_id, translationSections(translation.operation_id), translationSectionIndexes, translationVisitedSections, (translationSectionIndexes[translation.operation_id] ?? 0) - 1)">Previous Section</button><button type="button" class="secondary-button" :disabled="(translationSectionIndexes[translation.operation_id] ?? 0) >= translationSections(translation.operation_id).length - 1" @click="navigateSection(translation.operation_id, translationSections(translation.operation_id), translationSectionIndexes, translationVisitedSections, (translationSectionIndexes[translation.operation_id] ?? 0) + 1)">Next Section</button></div>
               <div class="subtitle-section-progress"><span>Review progress · {{ sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed }}/{{ translationSections(translation.operation_id).length }} sections ({{ sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).percent }}%)</span><progress :value="sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed" :max="translationSections(translation.operation_id).length" :aria-label="`Filipino review progress for translation ${translation.operation_id}`"></progress></div>
-              <div class="subtitle-section-actions"><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded' || subtitleDraftSaving[`translation-${translation.operation_id}`]" @click="saveFilipinoTranslation(translation.operation_id)">{{ subtitleDraftSaving[`translation-${translation.operation_id}`] ? 'Saving…' : 'Save Changes' }}</button><button class="primary" type="button" :disabled="translation.status !== 'succeeded' || (translation.cues?.length && sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed < translationSections(translation.operation_id).length) || subtitleDraftSaving[`approve-translation-${translation.operation_id}`]" :title="translation.cues?.length && sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed < translationSections(translation.operation_id).length ? 'Review every section before approval.' : undefined" @click="approveFilipinoSubtitle(translation.operation_id)">{{ translation.approved ? 'Approve revised Filipino SRT' : 'Approve Filipino subtitles' }}</button></div>
+              <div class="subtitle-section-actions"><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded' || translation.source_current === false || subtitleDraftSaving[`translation-${translation.operation_id}`]" @click="saveFilipinoTranslation(translation.operation_id)">{{ subtitleDraftSaving[`translation-${translation.operation_id}`] ? 'Saving…' : 'Save Changes' }}</button><button class="primary" type="button" :disabled="translation.status !== 'succeeded' || translation.source_current === false || (translation.cues?.length && sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed < translationSections(translation.operation_id).length) || subtitleDraftSaving[`approve-translation-${translation.operation_id}`]" :title="translation.source_current === false ? 'This translation is tied to an older English approval.' : translation.cues?.length && sectionProgress(translationSections(translation.operation_id), translationVisitedSections, translation.operation_id).reviewed < translationSections(translation.operation_id).length ? 'Review every section before approval.' : undefined" @click="approveFilipinoSubtitle(translation.operation_id)">{{ translation.approved ? 'Approve revised Filipino SRT' : 'Approve Filipino subtitles' }}</button></div>
             </div>
             <div class="subtitle-cue-list filipino-cue-review"><article v-for="cue in currentSection(translationSections(translation.operation_id), translationSectionIndexes, translation.operation_id)?.cues || []" :key="cue.index" class="filipino-cue-row subtitle-cue-card"><small class="subtitle-cue-timing">Cue {{ cue.index }} · {{ cue.start }} → {{ cue.end }}</small><div class="filipino-source-text"><strong>English source</strong><p>{{ sourceEnglishText(translation.operation_id, cue.index) }}</p></div><label class="filipino-translation-label" :for="`fil-cue-${translation.operation_id}-${cue.index}`">Filipino translation</label><textarea :id="`fil-cue-${translation.operation_id}-${cue.index}`" :value="translationCueDrafts[translation.operation_id][translationCuePosition(translation.operation_id, cue.index)]?.text" :disabled="translation.status !== 'succeeded'" rows="4" class="subtitle-long-editor subtitle-cue-input" :aria-label="`Filipino cue ${cue.index}`" @input="updateTranslationCue(translation.operation_id, cue.index, $event)"></textarea></article></div>
           </div>

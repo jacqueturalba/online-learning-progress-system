@@ -93,8 +93,27 @@ class AiOperationService
             ]]);
     }
 
-    public function queueTranscription(string $audioPath, string $idempotencyKey, ?int $lessonId = null, string $language = 'en', float $timelineOffsetSeconds = 0, ?string $queueName = 'ai-transcription-test', ?string $subtitleProcessingMethod = null): array
+    /** Queue translation tied to an immutable generation English version. */
+    public function queueGenerationSubtitleCueTranslation(array $cues, array $source, string $idempotencyKey, int $lessonId): array
     {
+        $assigned = $this->assigned('translation');
+        $language = $assigned['integration']->target_language;
+        if (!in_array(mb_strtolower((string) $language), ['fil', 'fil-ph', 'filipino'], true)) throw new RuntimeException('The translation assignment must target Filipino.');
+        $source['target_language'] = $language;
+        return $this->enqueue($assigned, 'translation', $lessonId,
+            ['cue_translation' => true, 'generation_cue_translation' => true, 'cues' => $cues, 'target_language' => $language] + $source,
+            $idempotencyKey, $this->fingerprint(['service' => 'generation-translation-cues', 'lesson_id' => $lessonId, 'cues' => $cues, 'source' => $source]),
+            ['result' => ['target_language' => $language, 'generation_uuid' => $source['generation_uuid'],
+                'source_english_version_uuid' => $source['source_english_version_uuid'], 'source_english_version_id' => $source['source_english_version_id'],
+                'source_english_srt_sha256' => $source['source_english_srt_sha256'], 'source_english_cues' => $cues]]);
+    }
+
+    public function queueTranscription(string $audioPath, string $idempotencyKey, ?int $lessonId = null, string $language = 'en', float $timelineOffsetSeconds = 0, ?string $queueName = 'ai-transcription-test', ?string $subtitleProcessingMethod = null, ?string $generationUuid = null, ?int $generationChunkIndex = null): array
+    {
+        if (($generationUuid === null) !== ($generationChunkIndex === null)
+            || ($generationUuid !== null && ($generationChunkIndex < 1 || !preg_match('/^[0-9a-f-]{36}$/i', $generationUuid)))) {
+            throw new RuntimeException('A generation UUID and positive chunk index must be supplied together.');
+        }
         $assigned = $this->assigned('transcription');
         $subtitleProcessingMethod ??= SubtitleProcessingMethod::current();
         if ($subtitleProcessingMethod === SubtitleProcessingMethod::OPENAI_WHISPER1
@@ -104,6 +123,10 @@ class AiOperationService
         $fingerprintData = ['service' => 'transcription', 'lesson_id' => $lessonId, 'language' => $language,
             'audio_sha256' => is_file($audioPath) ? hash_file('sha256', $audioPath) : null, 'timeline_offset_seconds' => $timelineOffsetSeconds];
         if ($subtitleProcessingMethod !== SubtitleProcessingMethod::STANDARD) $fingerprintData['subtitle_processing_method'] = $subtitleProcessingMethod;
+        if ($generationUuid !== null) {
+            $fingerprintData['generation_uuid'] = $generationUuid;
+            $fingerprintData['generation_chunk_index'] = $generationChunkIndex;
+        }
         $combinedWhisper1 = $subtitleProcessingMethod === SubtitleProcessingMethod::OPENAI_WHISPER1;
         $queueConnection = $combinedWhisper1 ? (string) config('whisperx.connection', 'whisperx') : null;
         $queueName = $combinedWhisper1 ? (string) config('whisperx.queue', 'whisperx-alignment') : $queueName;
@@ -116,9 +139,15 @@ class AiOperationService
             'language' => $language,
             'timeline_offset_seconds' => $timelineOffsetSeconds,
             'subtitle_processing_method' => $subtitleProcessingMethod,
+            'generation_uuid' => $generationUuid,
+            'generation_chunk_index' => $generationChunkIndex,
         ],
             $idempotencyKey, $this->fingerprint($fingerprintData),
-            ['timeline_offset_seconds' => $timelineOffsetSeconds, 'result' => ['processing_method' => $subtitleProcessingMethod]],
+            ['timeline_offset_seconds' => $timelineOffsetSeconds, 'result' => array_filter([
+                'processing_method' => $subtitleProcessingMethod,
+                'generation_uuid' => $generationUuid,
+                'generation_chunk_index' => $generationChunkIndex,
+            ], fn ($value): bool => $value !== null)],
             $queueName, $queueConnection, $jobTimeout);
     }
 
@@ -156,20 +185,23 @@ class AiOperationService
                     $parser = app(SubtitleSrtCueService::class);
                     $translatedCues = $parser->withTranslatedText($payload['cues'], $translated['cues']);
                     $srt = $parser->render($translatedCues);
-                    $path = 'subtitle-drafts/'.$usage->lesson_id.'/'.$usage->id.'/filipino.srt';
-                    if (!\Illuminate\Support\Facades\Storage::disk('local')->put($path, $srt)) throw new RuntimeException('The private Filipino SRT draft could not be saved.');
-                    return [
+                    $generationBound = ($payload['generation_cue_translation'] ?? false) === true;
+                    $result = [
                         'text' => implode("\n", array_column($translatedCues, 'text')),
                         'translated_cues' => $translatedCues,
                         'subtitle_draft' => ['text' => implode("\n", array_column($translatedCues, 'text')), 'cues' => $translatedCues,
-                            'srt_path' => $path, 'srt_sha256' => hash('sha256', $srt)],
-                        'source_alignment_operation_id' => $payload['source_alignment_operation_id'],
-                        'source_english_srt_version_id' => $payload['source_english_srt_version_id'],
-                        'source_english_srt_sha256' => $payload['source_english_srt_sha256'],
-                        'source_transcript_operation_id' => $payload['source_transcript_operation_id'],
-                        'source_transcript_sha256' => $payload['source_transcript_sha256'],
+                            'srt_sha256' => hash('sha256', $srt)],
                         'target_language' => $payload['target_language'], 'usage' => $translated['usage'],
                     ];
+                    if ($generationBound) {
+                        foreach (['generation_uuid', 'source_english_version_uuid', 'source_english_version_id', 'source_english_srt_sha256'] as $key) $result[$key] = $payload[$key];
+                    } else {
+                        $path = 'subtitle-drafts/'.$usage->lesson_id.'/'.$usage->id.'/filipino.srt';
+                        if (!\Illuminate\Support\Facades\Storage::disk('local')->put($path, $srt)) throw new RuntimeException('The private Filipino SRT draft could not be saved.');
+                        $result['subtitle_draft']['srt_path'] = $path;
+                        foreach (['source_alignment_operation_id', 'source_english_srt_version_id', 'source_english_srt_sha256', 'source_transcript_operation_id', 'source_transcript_sha256'] as $key) $result[$key] = $payload[$key];
+                    }
+                    return $result;
                 }
                 : fn (array $configuration, array $credentials, string $model): array => $provider->translate($configuration, [
                     'credentials' => $credentials, 'model' => $model, 'text' => $payload['text'], 'target_language' => $targetLanguage, 'idempotency_key' => $usage->idempotency_key,
@@ -180,9 +212,17 @@ class AiOperationService
             $result['prepared_audio_path'] = $payload['prepared_audio_path'];
             $result['language'] = (string) ($payload['language'] ?? 'en');
             $result['processing_method'] = $payload['subtitle_processing_method'] ?? SubtitleProcessingMethod::STANDARD;
+            if (is_string($payload['generation_uuid'] ?? null) && is_numeric($payload['generation_chunk_index'] ?? null)) {
+                $result['generation_uuid'] = $payload['generation_uuid'];
+                $result['generation_chunk_index'] = (int) $payload['generation_chunk_index'];
+            }
             $usage->update(['result' => $result]);
         } elseif ($usage->service === 'translation' && is_string($payload['target_language'] ?? null)) {
             $result['target_language'] = $payload['target_language'];
+            if (($payload['generation_cue_translation'] ?? false) === true) {
+                foreach (['generation_uuid', 'source_english_version_uuid', 'source_english_version_id', 'source_english_srt_sha256'] as $key) $result[$key] = $payload[$key];
+                $result['source_english_cues'] = $payload['cues'];
+            }
             if (is_numeric($payload['source_transcript_operation_id'] ?? null)) {
                 $result['source_transcript_operation_id'] = (int) $payload['source_transcript_operation_id'];
                 $result['source_transcript_sha256'] = $payload['source_transcript_sha256'] ?? null;

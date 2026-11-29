@@ -11,7 +11,7 @@ class LessonAudioPreparationService
 {
     private const DISK = 'local';
     /** Prepare one private lesson video. No provider or network calls are made. */
-    public function prepare(Lesson $lesson): array
+    public function prepare(Lesson $lesson, ?string $workspaceReference = null): array
     {
         $disk = Storage::disk(self::DISK);
         $videoPath = $lesson->video_path;
@@ -49,9 +49,14 @@ class LessonAudioPreparationService
         if ($relativeRoot === '' || str_contains($relativeRoot, '..')) {
             throw new LessonAudioPreparationException('The configured private temporary directory is invalid.');
         }
-        $workspace = $relativeRoot.'/'.str()->uuid();
+        $ownsWorkspace = $workspaceReference === null;
+        if ($workspaceReference !== null
+            && !preg_match('~^'.preg_quote($relativeRoot, '~').'/generations/[0-9a-f-]{36}$~i', $workspaceReference)) {
+            throw new LessonAudioPreparationException('The requested subtitle generation workspace is invalid.');
+        }
+        $workspace = $workspaceReference ?? $relativeRoot.'/'.str()->uuid();
         $workspaceAbsolute = $disk->path($workspace);
-        if (!@mkdir($workspaceAbsolute, 0700, true) && !is_dir($workspaceAbsolute)) {
+        if (!is_dir($workspaceAbsolute) && !@mkdir($workspaceAbsolute, 0700, true) && !is_dir($workspaceAbsolute)) {
             throw new LessonAudioPreparationException('Could not create the private temporary audio directory.');
         }
 
@@ -82,7 +87,7 @@ class LessonAudioPreparationService
             $chunks = [];
             while (true) {
                 $this->removeChunks($workspaceAbsolute);
-                $chunks = $this->writeChunks($ffmpeg, $audioAbsolute, $workspaceAbsolute, $relativeRoot, $duration, $timelineStart, $chunkDuration, $overlap, $maxBytes, $timeout);
+                $chunks = $this->writeChunks($ffmpeg, $audioAbsolute, $workspaceAbsolute, $workspace, $duration, $timelineStart, $chunkDuration, $overlap, $maxBytes, $timeout);
                 if ($chunks !== false) break;
                 $chunkDuration /= 2;
                 if ($chunkDuration < 10) {
@@ -98,7 +103,7 @@ class LessonAudioPreparationService
                 'chunks' => $chunks,
             ];
         } catch (Throwable $exception) {
-            $this->cleanup(['workspace' => $workspace]);
+            if ($ownsWorkspace) $this->cleanup(['workspace' => $workspace]);
             if ($exception instanceof LessonAudioPreparationException) throw $exception;
             throw new LessonAudioPreparationException('Audio preparation failed. Temporary files were removed.', previous: $exception);
         }
@@ -122,7 +127,7 @@ class LessonAudioPreparationService
         @rmdir($absolute);
     }
 
-    private function writeChunks(string $ffmpeg, string $audio, string $workspace, string $relativeRoot, float $total, float $timelineStart, float $chunkSeconds, float $overlap, int $maxBytes, int $timeout): array|false
+    private function writeChunks(string $ffmpeg, string $audio, string $workspace, string $relativeWorkspace, float $total, float $timelineStart, float $chunkSeconds, float $overlap, int $maxBytes, int $timeout): array|false
     {
         $chunks = [];
         $offset = 0.0;
@@ -135,7 +140,7 @@ class LessonAudioPreparationService
             $size = is_file($output) ? filesize($output) : 0;
             if (!$size || $size > $maxBytes) return false;
             $chunks[] = [
-                'path' => $relativeRoot.'/'.basename(dirname($output)).'/'.$relative,
+                'path' => $relativeWorkspace.'/'.$relative,
                 'offset_seconds' => round($timelineStart + $offset, 3),
                 'duration_seconds' => round(min($length, max(0, $total - $offset)), 3),
                 'overlap_before_seconds' => $index === 1 ? 0.0 : round(min($overlap, $offset), 3),

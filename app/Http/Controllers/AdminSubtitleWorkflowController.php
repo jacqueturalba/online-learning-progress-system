@@ -3,12 +3,15 @@
 namespace App\Http\Controllers;
 
 use App\Jobs\PrepareLessonAudioForSubtitles;
+use App\Jobs\PrepareWhisper1SubtitleGeneration;
 use App\Models\AiOperationUsage;
 use App\Models\Lesson;
+use App\Models\SubtitleGeneration;
 use App\Services\AiOperationService;
 use App\Services\ApprovedSubtitleService;
 use App\Services\SubtitleSrtCueService;
 use App\Services\SubtitleProcessingMethod;
+use App\Services\SubtitleGenerationService;
 use App\Services\WhisperxAlignmentService;
 use App\Services\WhisperxAlignmentReconciler;
 use Illuminate\Http\Request;
@@ -29,6 +32,10 @@ class AdminSubtitleWorkflowController extends Controller
         $translations = AiOperationUsage::query()->where('lesson_id', $lesson->id)->where('service', 'translation')->latest('id')->limit(50)->get();
         $alignmentsByTranscript = AiOperationUsage::query()->where('lesson_id', $lesson->id)->where('service', WhisperxAlignmentService::ALIGNMENT_SERVICE)->latest('id')->limit(50)->get();
         $preparations = AiOperationUsage::query()->where('lesson_id', $lesson->id)->where('service', 'audio_preparation')->latest('id')->limit(20)->get();
+        $activeGeneration = is_string($lesson->active_subtitle_generation_uuid)
+            ? SubtitleGeneration::query()->with('chunks')->where('lesson_id', $lesson->id)
+                ->where('uuid', $lesson->active_subtitle_generation_uuid)->first()
+            : null;
         $audioSourcesByChunk = [];
         foreach ($preparations as $preparationOperation) {
             $preparationResult = is_array($preparationOperation->result) ? $preparationOperation->result : [];
@@ -64,7 +71,20 @@ class AdminSubtitleWorkflowController extends Controller
 
         return response()->json([
             'lesson_id' => $lesson->id,
-            'processing_method' => $this->workflowProcessingMethod($preparations),
+            'processing_method' => $activeGeneration?->processing_method ?? $this->workflowProcessingMethod($preparations),
+            'generation' => $activeGeneration ? [
+                'uuid' => $activeGeneration->uuid,
+                'status' => $activeGeneration->status,
+                'processing_method' => $activeGeneration->processing_method,
+                'expected_chunk_count' => (int) $activeGeneration->expected_chunk_count,
+                'registered_chunk_count' => $activeGeneration->chunks->count(),
+                'succeeded_chunk_count' => $activeGeneration->chunks->where('status', 'succeeded')->count(),
+                'failed_chunk_count' => $activeGeneration->chunks->where('status', 'failed')->count(),
+                'error_code' => $activeGeneration->error_code,
+                'error_message' => $activeGeneration->error_message,
+                'approved_version_uuid' => \App\Models\SubtitleGenerationEnglishVersion::query()->where('generation_id', $activeGeneration->id)->orderByDesc('version_number')->value('uuid'),
+                'filipino_version_uuid' => app(\App\Services\SubtitleGenerationFilipinoWorkflowService::class)->currentApprovedVersionForLesson($lesson)['version']['version_id'] ?? null,
+            ] : null,
             'preparations' => $preparations->map(function (AiOperationUsage $operation) use ($transcriptions, $alignmentsByTranscript): array {
                 $result = is_array($operation->result) ? $operation->result : [];
                 $preparation = $result['preparation'] ?? [];
@@ -143,11 +163,16 @@ class AdminSubtitleWorkflowController extends Controller
                     'queue_state' => $reconciliation['queue_state'],
                 ];
             })->values(),
-            'translations' => $translations->map(function (AiOperationUsage $operation): ?array {
+            'translations' => $translations->map(function (AiOperationUsage $operation) use ($activeGeneration): ?array {
                 $result = is_array($operation->result) ? $operation->result : [];
                 $targetLanguage = mb_strtolower((string) ($result['target_language'] ?? ''));
                 if ($targetLanguage !== '' && !in_array($targetLanguage, ['fil', 'fil-ph', 'filipino'], true)) return null;
                 if ($targetLanguage === '' && !is_numeric($result['source_transcript_operation_id'] ?? null)) return null;
+                $generationUuid = $result['generation_uuid'] ?? null;
+                $sourceCurrent = !is_string($generationUuid) || (bool) ($activeGeneration
+                    && $activeGeneration->uuid === $generationUuid
+                    && $activeGeneration->status === 'english_approved'
+                    && \App\Models\SubtitleGenerationEnglishVersion::query()->where('generation_id', $activeGeneration->id)->orderByDesc('version_number')->value('uuid') === ($result['source_english_version_uuid'] ?? null));
                 return [
                     'operation_id' => $operation->id,
                     'status' => $operation->status,
@@ -157,6 +182,10 @@ class AdminSubtitleWorkflowController extends Controller
                     'source_transcript_sha256' => $result['source_transcript_sha256'] ?? null,
                     'source_alignment_operation_id' => $result['source_alignment_operation_id'] ?? null,
                     'source_english_srt_version_id' => $result['source_english_srt_version_id'] ?? null,
+                    'generation_uuid' => $result['generation_uuid'] ?? null,
+                    'source_english_version_uuid' => $result['source_english_version_uuid'] ?? null,
+                    'source_current' => $sourceCurrent,
+                    'source_english_cues' => $result['source_english_cues'] ?? [],
                     'cues' => $result['subtitle_draft']['cues'] ?? $result['translated_cues'] ?? [],
                     'cue_timed' => is_string($result['subtitle_draft']['srt_path'] ?? null),
                     'approved' => ($result['approval_statuses']['fil'] ?? null) === 'approved',
@@ -177,7 +206,7 @@ class AdminSubtitleWorkflowController extends Controller
         return SubtitleProcessingMethod::current();
     }
 
-    public function transcribe(Lesson $lesson, AiOperationService $operations)
+    public function transcribe(Lesson $lesson, AiOperationService $operations, SubtitleGenerationService $generations)
     {
         if (config('queue.default') === 'sync') {
             throw ValidationException::withMessages(['transcription' => 'Configure an asynchronous queue before generating a transcript.']);
@@ -206,6 +235,48 @@ class AdminSubtitleWorkflowController extends Controller
 
         $videoHash = hash_file('sha256', $video);
         if (!is_string($videoHash)) throw ValidationException::withMessages(['transcription' => 'The lesson video could not be fingerprinted.']);
+        if ($processingMethod === SubtitleProcessingMethod::OPENAI_WHISPER1) {
+            $generation = $generations->start($lesson, $processingMethod, $videoHash);
+            $idempotencyKey = 'subtitle-gen-'.$generation->uuid.'-prepare';
+            $requestFingerprint = hash('sha256', implode('|', [$generation->uuid, $videoHash, $processingMethod]));
+            try {
+                $preparationUsage = AiOperationUsage::query()->create([
+                    'ai_integration_id' => $assignment['account']->id,
+                    'service' => 'audio_preparation',
+                    'model' => 'ffmpeg-local',
+                    'lesson_id' => $lesson->id,
+                    'status' => 'queued',
+                    'request_reference' => (string) str()->uuid(),
+                    'idempotency_key' => $idempotencyKey,
+                    'request_fingerprint' => $requestFingerprint,
+                    'result' => [
+                        'requested_by' => auth()->id(),
+                        'video_sha256' => $videoHash,
+                        'processing_method' => $generation->processing_method,
+                        'generation_uuid' => $generation->uuid,
+                    ],
+                ]);
+                PrepareWhisper1SubtitleGeneration::dispatch($generation->uuid, $preparationUsage->id)
+                    ->onConnection((string) config('whisperx.connection', 'whisperx'))
+                    ->onQueue((string) config('whisperx.queue', 'whisperx-alignment'))
+                    ->afterCommit();
+            } catch (Throwable $exception) {
+                $generations->updateGenerationStatus($generation->uuid, 'failed', 'QueueDispatchFailed',
+                    'Whisper-1 subtitle generation could not be queued.');
+                if (isset($preparationUsage)) {
+                    $preparationUsage->update(['status' => 'failed', 'error_code' => 'QueueDispatchFailed',
+                        'error_message' => 'Whisper-1 subtitle generation could not be queued.']);
+                }
+                throw new RuntimeException('Whisper-1 subtitle generation could not be queued.', previous: $exception);
+            }
+
+            return response()->json([
+                'operation_id' => $preparationUsage->id,
+                'generation_uuid' => $generation->uuid,
+                'status' => 'queued',
+                'already_submitted' => false,
+            ], 202);
+        }
         $key = 'audio-prep-'.$lesson->id.'-'.substr($videoHash, 0, 32)
             .($processingMethod === SubtitleProcessingMethod::OPENAI_WHISPER1 ? '-whisper1' : '');
         $fingerprintData = [
@@ -420,6 +491,9 @@ class AdminSubtitleWorkflowController extends Controller
         $data = $request->validate(['text' => ['nullable', 'string', 'max:200000'], 'cues' => ['nullable', 'array', 'min:1', 'max:10000'], 'cues.*.index' => ['required_with:cues', 'integer', 'min:1'], 'cues.*.text' => ['required_with:cues', 'string', 'max:10000']]);
         $operation = AiOperationUsage::query()->where('service', 'translation')->where('lesson_id', $lesson->id)->findOrFail($translation);
         $result = is_array($operation->result) ? $operation->result : [];
+        if (is_string($result['generation_uuid'] ?? null)) {
+            throw ValidationException::withMessages(['text' => 'Use the generation-linked Filipino review workflow for this translation.']);
+        }
         if ($operation->status !== 'succeeded' || trim((string) ($result['text'] ?? '')) === '') {
             throw ValidationException::withMessages(['text' => 'Wait for a completed Filipino translation before editing it.']);
         }
