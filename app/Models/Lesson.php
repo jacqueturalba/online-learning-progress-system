@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Lesson extends Model
@@ -15,4 +17,6 @@ class Lesson extends Model
     public function category() { return $this->belongsTo(Category::class)->withTrashed(); }
     public function progress() { return $this->hasMany(StudentLessonProgress::class); }
     public function realizations() { return $this->hasMany(StudentRealization::class); }
+    public function subtitleGenerations(): HasMany { return $this->hasMany(SubtitleGeneration::class); }
+    public function activeSubtitleGeneration(): BelongsTo { return $this->belongsTo(SubtitleGeneration::class, 'active_subtitle_generation_uuid', 'uuid'); }
 }

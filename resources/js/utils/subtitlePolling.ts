@@ -7,12 +7,13 @@ type QueueState = {
   worker_command?: string;
 };
 type WorkflowOperation = { status?: string; queue?: QueueState | null; chunks?: WorkflowOperation[] };
-type Workflow = { preparations?: WorkflowOperation[]; transcripts?: WorkflowOperation[]; alignments?: WorkflowOperation[]; translations?: WorkflowOperation[] };
+type Workflow = { generation?: WorkflowOperation | null; preparations?: WorkflowOperation[]; transcripts?: WorkflowOperation[]; alignments?: WorkflowOperation[]; translations?: WorkflowOperation[] };
 
 const activeStatuses = new Set(['queued', 'processing']);
 
 export function subtitleWorkflowPollingState(workflow: Workflow) {
   const operations = [
+    ...(workflow.generation ? [workflow.generation] : []),
     ...(workflow.preparations ?? []),
     ...(workflow.transcripts ?? []),
     ...(workflow.alignments ?? []),

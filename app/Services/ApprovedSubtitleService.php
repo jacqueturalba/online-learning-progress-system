@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\AiOperationUsage;
 use App\Models\Lesson;
+use App\Models\SubtitleGenerationEnglishVersion;
+use App\Models\SubtitleGenerationFilipinoVersion;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -36,7 +38,7 @@ class ApprovedSubtitleService
 
     public function listForLesson(Lesson $lesson): array
     {
-        return AiOperationUsage::query()
+        $operationEntries = AiOperationUsage::query()
             ->where('lesson_id', $lesson->id)
             ->whereIn('status', ['succeeded', 'partial'])
             ->whereIn('service', [WhisperxAlignmentService::ALIGNMENT_SERVICE, 'translation'])
@@ -62,11 +64,36 @@ class ApprovedSubtitleService
                 }
                 return $entries;
             })->values()->all();
+        $currentGeneration = app(SubtitleGenerationEnglishApprovalService::class)->currentApprovedVersionForLesson($lesson);
+        $generationEntries = SubtitleGenerationEnglishVersion::query()->where('lesson_id', $lesson->id)->orderByDesc('approved_at')->get()
+            ->map(fn (SubtitleGenerationEnglishVersion $version): array => [
+                'operation_id' => null,
+                'generation_uuid' => $version->generation?->uuid,
+                'language' => 'en', 'version_id' => $version->uuid, 'sha256' => $version->sha256,
+                'approved_at' => $version->approved_at?->toIso8601String(),
+                'is_current' => ($currentGeneration['version']['version_id'] ?? null) === $version->uuid,
+                'download_url' => route('admin.subtitles.generation-download', [$lesson->id, $version->generation?->uuid, $version->uuid]),
+            ])->all();
+        $filipinoCurrent = app(SubtitleGenerationFilipinoWorkflowService::class)->currentApprovedVersionForLesson($lesson);
+        $filipinoEntries = SubtitleGenerationFilipinoVersion::query()->where('lesson_id', $lesson->id)->orderByDesc('approved_at')->get()
+            ->map(fn (SubtitleGenerationFilipinoVersion $version): array => [
+                'operation_id' => $version->ai_operation_usage_id,
+                'generation_uuid' => $version->generation?->uuid,
+                'source_english_version_uuid' => $version->sourceEnglishVersion?->uuid,
+                'language' => 'fil', 'version_id' => $version->uuid, 'sha256' => $version->sha256,
+                'approved_at' => $version->approved_at?->toIso8601String(),
+                'is_current' => ($filipinoCurrent['version']['version_id'] ?? null) === $version->uuid,
+                'download_url' => route('admin.subtitles.generation-filipino-download', [$lesson->id, $version->generation?->uuid, $version->uuid]),
+            ])->all();
+        return array_merge($operationEntries, $generationEntries, $filipinoEntries);
     }
 
     public function approve(Lesson $lesson, AiOperationUsage $operation, string $language, int $adminId, ?UploadedFile $upload = null, ?string $srtText = null): array
     {
         $this->assertOperationLanguage($lesson, $operation, $language);
+        if ($language === 'fil' && is_string($operation->result['generation_uuid'] ?? null)) {
+            throw new RuntimeException('Generation-linked Filipino subtitles must use their current English-version approval workflow.');
+        }
         $disk = Storage::disk('local');
 
         if ($upload) {
@@ -97,7 +124,15 @@ class ApprovedSubtitleService
         if (!mb_check_encoding($contents, 'UTF-8')) throw new RuntimeException('The SRT file must use UTF-8 text encoding.');
         $cueService = app(SubtitleSrtCueService::class);
         $parsedCues = $cueService->parse($contents);
-        if ($language === 'fil') {
+        if ($language === 'en') {
+            // Every English approval route (inline text, saved draft, or upload)
+            // must preserve the original aligned cue identity and timing.
+            $baselinePath = $operation->result['outputs']['srt'] ?? null;
+            if (!is_string($baselinePath) || !$disk->exists($baselinePath)) {
+                throw new RuntimeException('The generated English SRT timing baseline is unavailable.');
+            }
+            $cueService->assertSameTiming($cueService->parse($disk->get($baselinePath)), $parsedCues);
+        } else {
             $translationText = $operation->result['subtitle_draft']['text'] ?? $operation->result['text'] ?? '';
             if (!is_string($translationText) || $this->normalizeText(implode(' ', array_column($parsedCues, 'text'))) !== $this->normalizeText($translationText)) {
                 throw new RuntimeException('The Filipino SRT cue text must match the reviewed Filipino translation exactly.');
@@ -217,6 +252,31 @@ class ApprovedSubtitleService
             if ($approvedTimestamp > $currentTimestamp) {
                 $current = ['operation' => $operation, 'version' => $version];
                 $currentTimestamp = $approvedTimestamp;
+            }
+        }
+
+        if ($language === 'en') {
+            $generationVersion = app(SubtitleGenerationEnglishApprovalService::class)->currentApprovedVersionForLesson($lesson);
+            if ($generationVersion) {
+                $approvedTimestamp = strtotime((string) ($generationVersion['version']['approved_at'] ?? '')) ?: 0;
+                if ($approvedTimestamp >= $currentTimestamp) $current = $generationVersion;
+            }
+            $generationFilipino = app(SubtitleGenerationFilipinoWorkflowService::class)->currentApprovedVersionForLesson($lesson);
+            if ($generationFilipino) {
+                $sourceUuid = $generationFilipino['version']['source_english_version_uuid'] ?? null;
+                $generationUuid = $generationFilipino['generation']->uuid ?? null;
+                if (is_string($sourceUuid) && is_string($generationUuid)) {
+                    try {
+                        $source = app(SubtitleGenerationEnglishApprovalService::class)->approvedVersion($lesson, $generationUuid, $sourceUuid);
+                        $current = ['generation' => $generationFilipino['generation'], 'version' => $source];
+                    } catch (RuntimeException) { }
+                }
+            }
+        } else {
+            $generationVersion = app(SubtitleGenerationFilipinoWorkflowService::class)->currentApprovedVersionForLesson($lesson);
+            if ($generationVersion) {
+                $approvedTimestamp = strtotime((string) ($generationVersion['version']['approved_at'] ?? '')) ?: 0;
+                if ($approvedTimestamp >= $currentTimestamp) $current = $generationVersion;
             }
         }
 

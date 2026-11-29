@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class AiOperationUsage extends Model
 {
@@ -10,4 +11,5 @@ class AiOperationUsage extends Model
     protected function casts(): array { return ['timeline_offset_seconds' => 'decimal:3', 'audio_minutes' => 'decimal:4', 'estimated_cost' => 'decimal:8', 'result' => 'encrypted:array']; }
     public function integration() { return $this->belongsTo(AiIntegration::class, 'ai_integration_id')->withTrashed(); }
     public function lesson() { return $this->belongsTo(Lesson::class)->withTrashed(); }
+    public function subtitleGenerationChunk(): HasOne { return $this->hasOne(SubtitleGenerationChunk::class); }
 }
