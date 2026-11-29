@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SubtitleGenerationChunk extends Model
 {
@@ -34,5 +35,10 @@ class SubtitleGenerationChunk extends Model
     public function aiOperation(): BelongsTo
     {
         return $this->belongsTo(AiOperationUsage::class, 'ai_operation_usage_id');
+    }
+
+    public function timestampCorrections(): HasMany
+    {
+        return $this->hasMany(SubtitleGenerationWordTimestampCorrection::class, 'chunk_id');
     }
 }

@@ -106,10 +106,10 @@ it('blocks incomplete, invalid, and out-of-range normalized timestamps', functio
     $generation = phase3bGeneration(1);
     phase3bSucceed($generation, 1, phase3bWords(1, 0, [$word]));
 
-    expect(app(SubtitleGenerationAggregator::class)->coordinate($generation->uuid))->toBe('failed')
-        ->and($generation->fresh()->status)->toBe('failed')
+    expect(app(SubtitleGenerationAggregator::class)->coordinate($generation->uuid))->toBe('needs_timestamp_review')
+        ->and($generation->fresh()->status)->toBe('needs_timestamp_review')
         ->and($generation->fresh()->aggregate_srt_reference)->toBeNull()
-        ->and($generation->fresh()->error_code)->toBe('AggregateValidationFailed');
+        ->and($generation->fresh()->error_code)->toBe('UnresolvedWordTimestamps');
 })->with([
     'missing timestamp' => [['word', null, 1.5, 'invalid_timestamp']],
     'zero duration' => [['word', 1.5, 1.5, 'timed']],
