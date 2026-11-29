@@ -9,6 +9,7 @@ type Category = { id: number; name: string; deleted_at: string | null };
 type Lesson = { id: number; category_id: number; title: string; description: string | null; video_stream_url: string | null; thumbnail_url: string | null; duration_seconds: number | null; sort_order: number; is_published: boolean; deleted_at: string | null; progress_count: number; category?: Category };
 type SubtitleVersion = { operation_id?: number | null; generation_uuid?: string | null; language: 'en' | 'fil'; version_id: string; approved_at: string | null; is_current: boolean; download_url: string };
 type SubtitleWorkflow = { processing_method?: string; generation?: { uuid: string; status: string; processing_method: string; expected_chunk_count: number; registered_chunk_count: number; succeeded_chunk_count: number; failed_chunk_count: number; error_code?: string | null; error_message?: string | null; approved_version_uuid?: string | null; filipino_version_uuid?: string | null } | null; preparations: any[]; transcripts: any[]; alignments: any[]; translations: any[] };
+type TimestampIssue = { chunk_id: number; chunk_index: number; word_position: number; source_word_index: number; text: string; problem_code: string; problem: string; corrected: boolean; resolved?: boolean; correction_revision?: number | null; current_start?: unknown; current_end?: unknown; effective_start?: unknown; effective_end?: unknown; context: Array<{ position: number; text: string }> };
 const MAX_VIDEO_SIZE_BYTES = 1000 * 1024 * 1024;
 const processingMethodLabel = (method: string) => ({
   whisperx_standard: 'WhisperX standard',
@@ -36,6 +37,8 @@ const alignmentVisitedSections = reactive<Record<number, number[]>>({}), transla
 const englishSourceCues = reactive<Record<number, SubtitleCue[] | null>>({});
 const generationEnglishSrt = ref(''), generationEnglishSrtServer = ref(''), generationEnglishSrtUuid = ref('');
 const subtitleDraftSaving = reactive<Record<string, boolean>>({});
+const timestampIssues = ref<TimestampIssue[]>([]), timestampIssueIndex = ref(0), timestampReviewUuid = ref('');
+const timestampDraft = reactive({ start: '', end: '' });
 const englishSourceLoads = new Set<number>();
 let subtitlePoll: ReturnType<typeof setTimeout> | null = null;
 let subtitlePollFailures = 0;
@@ -200,11 +203,18 @@ async function loadEnglishSourceCues(translation: any) {
 }
 function isAlignmentDraftDirty(id: number) { return alignmentCueDrafts[id] ? renderSubtitleSrt(alignmentCueDrafts[id]) !== alignmentCueServerValues[id] : alignmentSrtDrafts[id] !== alignmentCueServerValues[id]; }
 function isTranslationDraftDirty(id: number) { return translationCueDrafts[id] ? JSON.stringify(translationCueDrafts[id]) !== translationCueServerValues[id] : translationDrafts[id] !== translationServerValues[id]; }
+function isTimestampDraftDirty() {
+  const issue = timestampIssues.value[timestampIssueIndex.value];
+  if (!issue) return false;
+  if (!issue.corrected) return timestampDraft.start !== '' || timestampDraft.end !== '';
+  return timestampDraft.start !== String(issue.effective_start ?? '') || timestampDraft.end !== String(issue.effective_end ?? '');
+}
 function hasUnsavedSubtitleEdits() {
   return Object.keys(transcriptDrafts).some(key => transcriptDrafts[Number(key)] !== transcriptServerValues[Number(key)])
     || Object.keys(alignmentSrtDrafts).some(key => isAlignmentDraftDirty(Number(key)))
     || Object.keys(translationDrafts).some(key => isTranslationDraftDirty(Number(key)))
-    || Boolean(generationEnglishSrtUuid.value && generationEnglishSrt.value !== generationEnglishSrtServer.value);
+    || Boolean(generationEnglishSrtUuid.value && generationEnglishSrt.value !== generationEnglishSrtServer.value)
+    || isTimestampDraftDirty();
 }
 function warnBeforeUnload(event: BeforeUnloadEvent) {
   if (!hasUnsavedSubtitleEdits()) return;
@@ -275,6 +285,10 @@ async function refreshSubtitleWorkspace(manual = true) {
     ]);
     subtitleWorkflow.value = workflow;
     subtitleVersions.value = subtitles.subtitles || [];
+    if (timestampReviewUuid.value && (workflow.generation?.uuid !== timestampReviewUuid.value
+      || !['needs_timestamp_review', 'ready_for_review'].includes(workflow.generation?.status || ''))) {
+      timestampReviewUuid.value = ''; timestampIssues.value = []; timestampDraft.start = ''; timestampDraft.end = '';
+    }
     if (generationEnglishSrtUuid.value && (workflow.generation?.uuid !== generationEnglishSrtUuid.value || workflow.generation?.status !== 'ready_for_review')) {
       generationEnglishSrt.value = ''; generationEnglishSrtServer.value = ''; generationEnglishSrtUuid.value = '';
     }
@@ -344,6 +358,58 @@ async function loadGenerationEnglishReview() {
     generationEnglishSrt.value = review.draft_srt_text || review.srt_text;
     generationEnglishSrtServer.value = review.draft_srt_text || review.srt_text;
   } catch (caught) { workflowError.value = (caught as Error).message; }
+}
+async function loadTimestampReview() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!subtitleLesson.value || !generation || !['needs_timestamp_review', 'ready_for_review'].includes(generation.status)) return;
+  workflowError.value = '';
+  try {
+    const review = await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${generation.uuid}/timestamp-review`);
+    timestampReviewUuid.value = generation.uuid;
+    timestampIssues.value = review.issues || [];
+    timestampIssueIndex.value = Math.min(timestampIssueIndex.value, Math.max(0, timestampIssues.value.length - 1));
+    selectTimestampIssue();
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+}
+function selectTimestampIssue() {
+  const issue = timestampIssues.value[timestampIssueIndex.value];
+  timestampDraft.start = issue?.corrected && issue.effective_start !== null && issue.effective_start !== undefined ? String(issue.effective_start) : '';
+  timestampDraft.end = issue?.corrected && issue.effective_end !== null && issue.effective_end !== undefined ? String(issue.effective_end) : '';
+}
+function moveTimestampIssue(direction: number) {
+  if (!timestampIssues.value.length) return;
+  if (isTimestampDraftDirty() && !window.confirm('Discard the unsaved timestamp edit and move to another word?')) return;
+  timestampIssueIndex.value = (timestampIssueIndex.value + direction + timestampIssues.value.length) % timestampIssues.value.length;
+  selectTimestampIssue();
+}
+async function saveTimestampCorrection() {
+  const issue = timestampIssues.value[timestampIssueIndex.value];
+  const lesson = subtitleLesson.value, generation = subtitleWorkflow.value?.generation;
+  if (!issue || !lesson || !generation || generation.uuid !== timestampReviewUuid.value || subtitleDraftSaving.timestampCorrection) return;
+  subtitleDraftSaving.timestampCorrection = true; workflowError.value = '';
+  try {
+    await request(`/api/admin/lessons/${lesson.id}/subtitle-generations/${generation.uuid}/chunks/${issue.chunk_index}/words/${issue.source_word_index}/timestamp-correction`, 'PUT', {
+      word_position: issue.word_position, start_seconds: timestampDraft.start, end_seconds: timestampDraft.end,
+      expected_revision: issue.correction_revision ?? null,
+    });
+    workflowNotice.value = 'Timestamp correction saved. Retry aggregation to rebuild the complete lesson SRT.';
+    await refreshSubtitleWorkspace();
+    await loadTimestampReview();
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { subtitleDraftSaving.timestampCorrection = false; }
+}
+async function retryGenerationAggregation() {
+  const lesson = subtitleLesson.value, generation = subtitleWorkflow.value?.generation;
+  if (!lesson || !generation || generation.status !== 'needs_timestamp_review' || workflowBusy.value) return;
+  workflowBusy.value = true; workflowError.value = '';
+  try {
+    const result = await request(`/api/admin/lessons/${lesson.id}/subtitle-generations/${generation.uuid}/aggregate`, 'POST', {});
+    workflowNotice.value = result.status === 'ready' ? 'Complete lesson SRT rebuilt and ready for English review.' : 'Some timestamps still need correction.';
+    timestampReviewUuid.value = '';
+    await refreshSubtitleWorkspace();
+    if (subtitleWorkflow.value?.generation?.status === 'needs_timestamp_review') await loadTimestampReview();
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { workflowBusy.value = false; }
 }
 async function saveGenerationEnglishDraft() {
   const generation = subtitleWorkflow.value?.generation;
@@ -556,9 +622,25 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
       </section>
 
       <section v-if="subtitleWorkflow.generation" class="lesson-list-panel subtitle-workflow-section">
-        <div class="category-editor-heading"><div><h3>Complete lesson English subtitles</h3><p class="muted">This review uses the active generation’s validated lesson-wide SRT. Chunk results cannot be approved separately.</p></div><span class="category-state" :class="subtitleWorkflow.generation.status === 'english_approved' ? 'available' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'available' : subtitleWorkflow.generation.status === 'failed' || subtitleWorkflow.generation.status === 'superseded' ? 'unavailable' : 'archived'">{{ subtitleWorkflow.generation.status === 'english_approved' ? 'English approved' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'Ready for English review' : subtitleWorkflow.generation.status === 'failed' ? 'Generation failed' : subtitleWorkflow.generation.status === 'superseded' ? 'Superseded' : 'Generation processing' }}</span></div>
+        <div class="category-editor-heading"><div><h3>Complete lesson English subtitles</h3><p class="muted">This review uses the active generation’s validated lesson-wide SRT. Chunk results cannot be approved separately.</p></div><span class="category-state" :class="subtitleWorkflow.generation.status === 'english_approved' ? 'available' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'available' : subtitleWorkflow.generation.status === 'failed' || subtitleWorkflow.generation.status === 'superseded' ? 'unavailable' : 'archived'">{{ subtitleWorkflow.generation.status === 'english_approved' ? 'English approved' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'Ready for English review' : subtitleWorkflow.generation.status === 'needs_timestamp_review' ? 'Needs timestamp review' : subtitleWorkflow.generation.status === 'failed' ? 'Generation failed' : subtitleWorkflow.generation.status === 'superseded' ? 'Superseded' : 'Generation processing' }}</span></div>
         <small>Generation {{ subtitleWorkflow.generation.uuid }} · {{ subtitleWorkflow.generation.succeeded_chunk_count }}/{{ subtitleWorkflow.generation.expected_chunk_count }} chunks succeeded</small>
         <p v-if="subtitleWorkflow.generation.error_message" class="student-error" role="alert">{{ subtitleWorkflow.generation.error_message }}</p>
+        <div v-if="subtitleWorkflow.generation.status === 'needs_timestamp_review'" class="subtitle-operation-row">
+          <p>Some word timestamps are invalid. Correct each affected word, then retry validation. No timestamps are estimated automatically.</p>
+          <button v-if="timestampReviewUuid !== subtitleWorkflow.generation.uuid" class="secondary-button" type="button" @click="loadTimestampReview">Review affected words</button>
+          <div v-if="timestampReviewUuid === subtitleWorkflow.generation.uuid && timestampIssues.length" class="subtitle-operation-row">
+            <p><strong>Word {{ timestampIssueIndex + 1 }} of {{ timestampIssues.length }}</strong> · {{ timestampIssues.filter(issue => !issue.resolved).length }} unresolved</p>
+            <p>Chunk {{ timestampIssues[timestampIssueIndex].chunk_index }}, position {{ timestampIssues[timestampIssueIndex].word_position }}: <strong>{{ timestampIssues[timestampIssueIndex].text }}</strong></p>
+            <p>{{ timestampIssues[timestampIssueIndex].problem }} <span v-if="timestampIssues[timestampIssueIndex].corrected">· correction saved</span></p>
+            <small v-if="timestampIssues[timestampIssueIndex].context.length">Context: {{ timestampIssues[timestampIssueIndex].context.map(word => word.text).join(' … ') }}</small>
+            <small>Original values: {{ String(timestampIssues[timestampIssueIndex].current_start ?? 'missing') }} – {{ String(timestampIssues[timestampIssueIndex].current_end ?? 'missing') }}</small>
+            <label>Start (seconds) <input v-model="timestampDraft.start" type="number" min="0" step="0.001"></label>
+            <label>End (seconds) <input v-model="timestampDraft.end" type="number" min="0" step="0.001"></label>
+            <div class="subtitle-actions"><button class="secondary-button" type="button" @click="moveTimestampIssue(-1)">Previous affected word</button><button class="secondary-button" type="button" @click="moveTimestampIssue(1)">Next affected word</button><button class="primary" type="button" :disabled="subtitleDraftSaving.timestampCorrection" @click="saveTimestampCorrection">{{ subtitleDraftSaving.timestampCorrection ? 'Saving…' : 'Save correction' }}</button></div>
+            <button class="primary" type="button" :disabled="workflowBusy" @click="retryGenerationAggregation">{{ workflowBusy ? 'Validating…' : 'Retry lesson aggregation' }}</button>
+          </div>
+          <p v-else-if="timestampReviewUuid === subtitleWorkflow.generation.uuid">No unresolved words are listed. Retry lesson aggregation to revalidate.</p>
+        </div>
         <p v-if="subtitleWorkflow.generation.status !== 'ready_for_review' && subtitleWorkflow.generation.status !== 'english_approved' && !subtitleWorkflow.generation.error_message" class="muted">The complete lesson SRT will be available after every expected chunk succeeds validation.</p>
         <button v-if="subtitleWorkflow.generation.status === 'ready_for_review' && generationEnglishSrtUuid !== subtitleWorkflow.generation.uuid" class="primary" type="button" :disabled="workflowLoading" @click="loadGenerationEnglishReview">Review complete lesson SRT</button>
         <div v-if="subtitleWorkflow.generation.status === 'ready_for_review' && generationEnglishSrtUuid === subtitleWorkflow.generation.uuid" class="subtitle-operation-row">

@@ -10,7 +10,7 @@ use RuntimeException;
 class SubtitleGenerationAggregator
 {
     private const COVERAGE_TOLERANCE_SECONDS = 0.10;
-    private const TIMESTAMP_TOLERANCE_SECONDS = 0.03;
+    public const TIMESTAMP_TOLERANCE_SECONDS = 0.03;
 
     public function __construct(
         private readonly SubtitleGenerationService $generations,
@@ -70,6 +70,13 @@ class SubtitleGenerationAggregator
                     $this->build($lockedGeneration, $lockedChunks),
             )) return 'stale';
             return 'ready';
+        } catch (UnresolvedWordTimestampsException $exception) {
+            $this->generations->recordAggregationDiagnostics($generationUuid, [
+                'state' => 'needs_timestamp_review', 'unresolved_timestamp_count' => count($exception->issues),
+                'timestamp_issues' => $exception->issues,
+                'expected_chunk_count' => (int) $generation->expected_chunk_count,
+            ], false, 'UnresolvedWordTimestamps', $exception->getMessage(), 'needs_timestamp_review');
+            return 'needs_timestamp_review';
         } catch (RuntimeException $exception) {
             $this->generations->recordAggregationDiagnostics($generationUuid, [
                 'state' => 'blocked_validation', 'reason' => $exception->getMessage(),
@@ -95,12 +102,21 @@ class SubtitleGenerationAggregator
 
         $audioRanges = [];
         $wordSets = [];
+        $timestampDiagnostics = [];
+        $corrections = app(SubtitleGenerationTimestampCorrectionService::class);
         foreach ($chunks as $chunk) {
             $offset = (float) $chunk->timeline_offset_seconds;
             $duration = (float) $chunk->duration_seconds;
             $end = $offset + $duration;
             $audioRanges[] = ['start' => $offset, 'end' => $end, 'chunk_index' => (int) $chunk->chunk_index];
-            $wordSets[] = $this->validateChunkWords($chunk, $offset, $duration);
+            $effectiveResult = $corrections->effectiveResult($chunk);
+            $issues = $corrections->timestampIssues($chunk, $effectiveResult);
+            $correctionCount = $chunk->timestampCorrections()
+                ->where('generation_id', $generation->id)->where('chunk_id', $chunk->id)->count();
+            $timestampDiagnostics[] = ['chunk_index' => (int) $chunk->chunk_index,
+                'word_count' => count($effectiveResult['words'] ?? []), 'invalid_timestamp_count' => count($issues),
+                'corrected_timestamp_count' => $correctionCount];
+            $wordSets[] = $this->validateChunkWords($chunk, $offset, $duration, $effectiveResult, $issues);
         }
 
         $expectedStart = $generation->expected_timeline_start_seconds !== null
@@ -141,14 +157,16 @@ class SubtitleGenerationAggregator
             'validation' => ['all_chunks_succeeded' => true, 'all_word_timestamps_valid' => true,
                 'audio_coverage_contiguous' => true, 'chronological_words' => true, 'srt_cues_valid' => true],
             'overlap_tie_break' => 'For the same normalized token with strongly overlapping word intervals, retain the lower chunk index; source word indexes break remaining ties.',
+            'timestamp_correction_count' => array_sum(array_column($timestampDiagnostics, 'corrected_timestamp_count')),
+            'unresolved_timestamp_count' => 0,
+            'timestamp_diagnostics_by_chunk' => $timestampDiagnostics,
         ];
 
         return ['srt' => $srtText, 'metadata' => $metadata, 'words' => $allWords, 'cues' => $cues];
     }
 
-    private function validateChunkWords(SubtitleGenerationChunk $chunk, float $offset, float $registeredDuration): array
+    private function validateChunkWords(SubtitleGenerationChunk $chunk, float $offset, float $registeredDuration, array $result, array $issues): array
     {
-        $result = $chunk->normalized_result;
         if (!is_string($result['text'] ?? null) || trim($result['text']) === '' || !is_array($result['words'] ?? null) || $result['words'] === []) {
             throw new RuntimeException("Chunk {$chunk->chunk_index} has incomplete normalized text or words.");
         }
@@ -160,11 +178,8 @@ class SubtitleGenerationAggregator
             || (float) $result['duration_seconds'] > $registeredDuration + self::TIMESTAMP_TOLERANCE_SECONDS) {
             throw new RuntimeException("Chunk {$chunk->chunk_index} normalized coordinates do not match its registered audio.");
         }
-        $diagnostics = is_array($result['diagnostics'] ?? null) ? $result['diagnostics'] : [];
-        if ((int) ($diagnostics['invalid_timestamp_count'] ?? 0) > 0
-            || (is_array($diagnostics['timestamp_order_violations'] ?? null) && $diagnostics['timestamp_order_violations'] !== [])) {
-            throw new RuntimeException("Chunk {$chunk->chunk_index} reports missing or unreliable word timestamps.");
-        }
+        if ($issues !== []) throw new UnresolvedWordTimestampsException(array_map(
+            fn (array $issue): array => ['chunk_index' => (int) $chunk->chunk_index] + $issue, $issues));
 
         $words = [];
         $previousStart = $previousEnd = null;

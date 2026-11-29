@@ -91,8 +91,8 @@ class SubtitleGenerationService
         return DB::transaction(function () use ($generationUuid, $chunks, $timelineStart, $timelineEnd): array {
             [$lesson, $generation, $active] = $this->lockGenerationContext($generationUuid);
             if (!$active) throw new RuntimeException('This subtitle generation has been superseded and cannot accept chunk changes.');
-            if (in_array($generation->status, ['failed', 'english_approved'], true)) {
-                throw new RuntimeException('A failed or approved subtitle generation cannot register or replace chunks.');
+            if (in_array($generation->status, ['failed', 'needs_timestamp_review', 'english_approved'], true)) {
+                throw new RuntimeException('A failed, timestamp-review, or approved subtitle generation cannot register or replace chunks.');
             }
             $registered = [];
 
@@ -210,13 +210,14 @@ class SubtitleGenerationService
     /** Change generation state only while its lesson pointer is locked and still current. */
     public function updateGenerationStatus(string $generationUuid, string $status, ?string $errorCode = null, ?string $errorMessage = null): bool
     {
-        if (!in_array($status, ['queued', 'preparing', 'prepared', 'transcribing', 'failed', 'superseded', 'ready_for_review', 'english_approved'], true)) {
+        if (!in_array($status, ['queued', 'preparing', 'prepared', 'transcribing', 'needs_timestamp_review', 'failed', 'superseded', 'ready_for_review', 'english_approved'], true)) {
             throw new RuntimeException('The subtitle generation status is invalid.');
         }
         return DB::transaction(function () use ($generationUuid, $status, $errorCode, $errorMessage): bool {
             [, $generation, $active] = $this->lockGenerationContext($generationUuid);
             if (!$active) return false;
-            if (in_array($generation->status, ['failed', 'ready_for_review', 'english_approved'], true) && $generation->status !== $status) return false;
+            if (in_array($generation->status, ['failed', 'needs_timestamp_review', 'ready_for_review', 'english_approved'], true)
+                && $generation->status !== $status) return false;
             $generation->update([
                 'status' => $status,
                 'error_code' => $errorCode,
@@ -227,15 +228,18 @@ class SubtitleGenerationService
     }
 
     /** Store barrier diagnostics without allowing a stale generation to update itself. */
-    public function recordAggregationDiagnostics(string $generationUuid, array $metadata, bool $failed = false, ?string $errorCode = null, ?string $errorMessage = null): bool
+    public function recordAggregationDiagnostics(string $generationUuid, array $metadata, bool $failed = false, ?string $errorCode = null, ?string $errorMessage = null, ?string $statusOverride = null): bool
     {
-        return DB::transaction(function () use ($generationUuid, $metadata, $failed, $errorCode, $errorMessage): bool {
+        if ($statusOverride !== null && !in_array($statusOverride, ['transcribing', 'needs_timestamp_review', 'failed'], true)) {
+            throw new RuntimeException('The aggregation diagnostic status is invalid.');
+        }
+        return DB::transaction(function () use ($generationUuid, $metadata, $failed, $errorCode, $errorMessage, $statusOverride): bool {
             [, $generation, $active] = $this->lockGenerationContext($generationUuid);
             if (!$active || in_array($generation->status, ['ready_for_review', 'english_approved'], true)) return false;
             $generation->update([
-                'status' => $failed ? 'failed' : 'transcribing',
-                'error_code' => $failed ? $errorCode : null,
-                'error_message' => $failed ? $errorMessage : null,
+                'status' => $statusOverride ?? ($failed ? 'failed' : 'transcribing'),
+                'error_code' => ($failed || $statusOverride === 'needs_timestamp_review') ? $errorCode : null,
+                'error_message' => $failed ? $errorMessage : ($statusOverride === 'needs_timestamp_review' ? $errorMessage : null),
                 'validation_metadata' => $metadata,
             ]);
             return true;
@@ -279,13 +283,18 @@ class SubtitleGenerationService
             }
 
             $relativePath = rtrim($generation->workspace_reference, '/\\').'/english-subtitles.srt';
-            $this->assertArtifactReferencesConfined([$relativePath], $generation->workspace_reference);
             $disk = Storage::disk('local');
             if (in_array($generation->status, ['ready_for_review', 'english_approved'], true)) {
                 return $generation->aggregate_srt_reference === $relativePath
                     && $disk->exists($relativePath)
                     && hash_equals(hash('sha256', (string) $disk->get($relativePath)), hash('sha256', $srt));
             }
+            if ($disk->exists($relativePath) && !hash_equals(hash('sha256', (string) $disk->get($relativePath)), hash('sha256', $srt))) {
+                // A previous valid aggregate remains in private storage for audit;
+                // changed corrections publish to a content-addressed path.
+                $relativePath = rtrim($generation->workspace_reference, '/\\').'/english-subtitles-'.hash('sha256', $srt).'.srt';
+            }
+            $this->assertArtifactReferencesConfined([$relativePath], $generation->workspace_reference);
             if ($disk->exists($relativePath) && !hash_equals(hash('sha256', (string) $disk->get($relativePath)), hash('sha256', $srt))) {
                 throw new RuntimeException('A conflicting aggregate SRT already exists in this generation workspace.');
             }

@@ -47,4 +47,9 @@ class SubtitleGeneration extends Model
     {
         return $this->hasMany(SubtitleGenerationFilipinoVersion::class, 'generation_id')->orderBy('version_number');
     }
+
+    public function timestampCorrections(): HasMany
+    {
+        return $this->hasMany(SubtitleGenerationWordTimestampCorrection::class, 'generation_id');
+    }
 }

@@ -144,9 +144,12 @@ class SubtitleGenerationEnglishApprovalService
     private function baseline(SubtitleGeneration $generation): array
     {
         $path = $generation->aggregate_srt_reference;
-        $expectedPath = rtrim($generation->workspace_reference, '/\\').'/english-subtitles.srt';
+        $basePath = rtrim($generation->workspace_reference, '/\\').'/english-subtitles';
+        $expectedPath = $basePath.'.srt';
+        $versionedPathPattern = '~^'.preg_quote($basePath, '~').'-[a-f0-9]{64}\.srt$~';
         if (!in_array($generation->status, ['ready_for_review', 'english_approved'], true)
-            || !is_string($path) || $path !== $expectedPath || !$this->confined($path, $generation->workspace_reference)
+            || !is_string($path) || ($path !== $expectedPath && !preg_match($versionedPathPattern, $path))
+            || !$this->confined($path, $generation->workspace_reference)
             || !Storage::disk('local')->exists($path)) {
             throw new RuntimeException('The generation aggregate English SRT is unavailable or invalid.');
         }
