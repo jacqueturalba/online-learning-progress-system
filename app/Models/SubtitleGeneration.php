@@ -52,4 +52,9 @@ class SubtitleGeneration extends Model
     {
         return $this->hasMany(SubtitleGenerationWordTimestampCorrection::class, 'generation_id');
     }
+
+    public function subtitleCues(): HasMany
+    {
+        return $this->hasMany(SubtitleGenerationCue::class, 'generation_id');
+    }
 }

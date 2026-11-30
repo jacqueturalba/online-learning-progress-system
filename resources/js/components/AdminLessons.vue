@@ -4,6 +4,7 @@ import { subtitleWorkflowPollingState } from '../utils/subtitlePolling';
 import { reconcileServerDraft } from '../utils/subtitleDrafts';
 import { parseSubtitleSrt, renderSubtitleSrt, subtitleSections, type SubtitleCue, type SubtitleSection } from '../utils/subtitleEditor';
 import AdminLessonMilestone from './AdminLessonMilestone.vue';
+import SubtitleCueEditor from './SubtitleCueEditor.vue';
 
 type Category = { id: number; name: string; deleted_at: string | null };
 type Lesson = { id: number; category_id: number; title: string; description: string | null; video_stream_url: string | null; thumbnail_url: string | null; duration_seconds: number | null; sort_order: number; is_published: boolean; deleted_at: string | null; progress_count: number; category?: Category };
@@ -39,6 +40,8 @@ const generationEnglishSrt = ref(''), generationEnglishSrtServer = ref(''), gene
 const subtitleDraftSaving = reactive<Record<string, boolean>>({});
 const timestampIssues = ref<TimestampIssue[]>([]), timestampIssueIndex = ref(0), timestampReviewUuid = ref('');
 const timestampDraft = reactive({ start: '', end: '' });
+const cueEditorGeneration = ref('');
+const filipinoCueEditorOperation = ref<number | null>(null);
 const englishSourceLoads = new Set<number>();
 let subtitlePoll: ReturnType<typeof setTimeout> | null = null;
 let subtitlePollFailures = 0;
@@ -411,6 +414,23 @@ async function retryGenerationAggregation() {
   } catch (caught) { workflowError.value = (caught as Error).message; }
   finally { workflowBusy.value = false; }
 }
+function openCueEditor() {
+  const generation = subtitleWorkflow.value?.generation;
+  if (!generation || !['needs_timestamp_review', 'ready_for_review'].includes(generation.status)) return;
+  cueEditorGeneration.value = generation.uuid;
+}
+async function onCueEditorAggregated() {
+  await refreshSubtitleWorkspace();
+  workflowNotice.value = 'Corrected cue timings were aggregated into the complete English SRT.';
+}
+async function onFilipinoCueEditorAggregated() {
+  await refreshSubtitleWorkspace();
+  workflowNotice.value = 'Independently timed Filipino cues are ready for approval.';
+}
+async function closeFilipinoCueEditor() {
+  filipinoCueEditorOperation.value = null;
+  await refreshSubtitleWorkspace();
+}
 async function saveGenerationEnglishDraft() {
   const generation = subtitleWorkflow.value?.generation;
   if (!subtitleLesson.value || !generation || generationEnglishSrtUuid.value !== generation.uuid || subtitleDraftSaving.generationDraft) return;
@@ -561,7 +581,7 @@ async function approveFilipinoSubtitle(translationId: number) {
     const translation = subtitleWorkflow.value?.translations.find(item => Number(item.operation_id) === translationId);
     if (translation?.generation_uuid && cues?.length) {
       const generationUrl = `/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${translation.generation_uuid}/filipino-translations/${translationId}`;
-      await request(`${generationUrl}/draft`, 'PUT', { srt_text: renderSubtitleSrt(cues) });
+      if (!translation.cue_editor_active) await request(`${generationUrl}/draft`, 'PUT', { srt_text: renderSubtitleSrt(cues) });
       await request(`${generationUrl}/approve`, 'POST', body);
       delete subtitleFiles[translationId]; workflowNotice.value = 'Filipino subtitle version approved.'; await refreshSubtitleWorkspace();
       return;
@@ -625,21 +645,10 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         <div class="category-editor-heading"><div><h3>Complete lesson English subtitles</h3><p class="muted">This review uses the active generation’s validated lesson-wide SRT. Chunk results cannot be approved separately.</p></div><span class="category-state" :class="subtitleWorkflow.generation.status === 'english_approved' ? 'available' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'available' : subtitleWorkflow.generation.status === 'failed' || subtitleWorkflow.generation.status === 'superseded' ? 'unavailable' : 'archived'">{{ subtitleWorkflow.generation.status === 'english_approved' ? 'English approved' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'Ready for English review' : subtitleWorkflow.generation.status === 'needs_timestamp_review' ? 'Needs timestamp review' : subtitleWorkflow.generation.status === 'failed' ? 'Generation failed' : subtitleWorkflow.generation.status === 'superseded' ? 'Superseded' : 'Generation processing' }}</span></div>
         <small>Generation {{ subtitleWorkflow.generation.uuid }} · {{ subtitleWorkflow.generation.succeeded_chunk_count }}/{{ subtitleWorkflow.generation.expected_chunk_count }} chunks succeeded</small>
         <p v-if="subtitleWorkflow.generation.error_message" class="student-error" role="alert">{{ subtitleWorkflow.generation.error_message }}</p>
-        <div v-if="subtitleWorkflow.generation.status === 'needs_timestamp_review'" class="subtitle-operation-row">
-          <p>Some word timestamps are invalid. Correct each affected word, then retry validation. No timestamps are estimated automatically.</p>
-          <button v-if="timestampReviewUuid !== subtitleWorkflow.generation.uuid" class="secondary-button" type="button" @click="loadTimestampReview">Review affected words</button>
-          <div v-if="timestampReviewUuid === subtitleWorkflow.generation.uuid && timestampIssues.length" class="subtitle-operation-row">
-            <p><strong>Word {{ timestampIssueIndex + 1 }} of {{ timestampIssues.length }}</strong> · {{ timestampIssues.filter(issue => !issue.resolved).length }} unresolved</p>
-            <p>Chunk {{ timestampIssues[timestampIssueIndex].chunk_index }}, position {{ timestampIssues[timestampIssueIndex].word_position }}: <strong>{{ timestampIssues[timestampIssueIndex].text }}</strong></p>
-            <p>{{ timestampIssues[timestampIssueIndex].problem }} <span v-if="timestampIssues[timestampIssueIndex].corrected">· correction saved</span></p>
-            <small v-if="timestampIssues[timestampIssueIndex].context.length">Context: {{ timestampIssues[timestampIssueIndex].context.map(word => word.text).join(' … ') }}</small>
-            <small>Original values: {{ String(timestampIssues[timestampIssueIndex].current_start ?? 'missing') }} – {{ String(timestampIssues[timestampIssueIndex].current_end ?? 'missing') }}</small>
-            <label>Start (seconds) <input v-model="timestampDraft.start" type="number" min="0" step="0.001"></label>
-            <label>End (seconds) <input v-model="timestampDraft.end" type="number" min="0" step="0.001"></label>
-            <div class="subtitle-actions"><button class="secondary-button" type="button" @click="moveTimestampIssue(-1)">Previous affected word</button><button class="secondary-button" type="button" @click="moveTimestampIssue(1)">Next affected word</button><button class="primary" type="button" :disabled="subtitleDraftSaving.timestampCorrection" @click="saveTimestampCorrection">{{ subtitleDraftSaving.timestampCorrection ? 'Saving…' : 'Save correction' }}</button></div>
-            <button class="primary" type="button" :disabled="workflowBusy" @click="retryGenerationAggregation">{{ workflowBusy ? 'Validating…' : 'Retry lesson aggregation' }}</button>
-          </div>
-          <p v-else-if="timestampReviewUuid === subtitleWorkflow.generation.uuid">No unresolved words are listed. Retry lesson aggregation to revalidate.</p>
+        <SubtitleCueEditor v-if="cueEditorGeneration === subtitleWorkflow.generation.uuid" :lesson-id="subtitleLesson.id" :lesson-title="subtitleLesson.title" :generation-uuid="cueEditorGeneration" @close="cueEditorGeneration = ''; refreshSubtitleWorkspace()" @aggregated="onCueEditorAggregated" />
+        <div v-else-if="['needs_timestamp_review', 'ready_for_review'].includes(subtitleWorkflow.generation.status)" class="subtitle-operation-row">
+          <p>Review subtitle cues and adjust millisecond timing. Cue text and original word timestamps remain preserved as source data.</p>
+          <button class="primary" type="button" @click="openCueEditor">Open cue correction editor</button>
         </div>
         <p v-if="subtitleWorkflow.generation.status !== 'ready_for_review' && subtitleWorkflow.generation.status !== 'english_approved' && !subtitleWorkflow.generation.error_message" class="muted">The complete lesson SRT will be available after every expected chunk succeeds validation.</p>
         <button v-if="subtitleWorkflow.generation.status === 'ready_for_review' && generationEnglishSrtUuid !== subtitleWorkflow.generation.uuid" class="primary" type="button" :disabled="workflowLoading" @click="loadGenerationEnglishReview">Review complete lesson SRT</button>
@@ -701,7 +710,17 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
           <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' || translation.source_current === false ? 'unavailable' : 'archived'">{{ translation.source_current === false ? 'Outdated English source' : translation.approved ? 'Approved' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
           <small>Target language: {{ translation.target_language || 'Filipino (legacy target)' }}</small>
           <p v-if="translation.error_message" class="student-error">{{ translation.error_message }}</p>
-          <div v-if="translation.cues?.length" class="subtitle-section-editor">
+          <div v-if="translation.cue_editor_active" class="subtitle-operation-row">
+            <p>Filipino cues use independent timing. Their initial timestamps are blank and must be reviewed against the lesson audio.</p>
+            <SubtitleCueEditor v-if="subtitleWorkflow.generation && filipinoCueEditorOperation === translation.operation_id" :lesson-id="subtitleLesson.id" :lesson-title="subtitleLesson.title" :generation-uuid="subtitleWorkflow.generation.uuid" :language="'fil'" :operation-id="translation.operation_id" @close="closeFilipinoCueEditor" @aggregated="onFilipinoCueEditorAggregated" />
+            <div v-else class="subtitle-actions">
+              <button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded' || translation.source_current === false" @click="filipinoCueEditorOperation = translation.operation_id">Open Filipino cue timing editor</button>
+              <button v-if="translation.cue_aggregate_ready" class="primary" type="button" :disabled="translation.source_current === false || subtitleDraftSaving[`approve-translation-${translation.operation_id}`]" @click="approveFilipinoSubtitle(translation.operation_id)">{{ translation.approved ? 'Approve revised Filipino SRT' : 'Approve Filipino subtitles' }}</button>
+              <span v-else class="category-state archived">Complete timing review before approval</span>
+            </div>
+          </div>
+          <button v-else-if="translation.status === 'succeeded' && translation.source_current !== false" class="secondary-button" type="button" @click="filipinoCueEditorOperation = translation.operation_id">Start independent Filipino cue timing</button>
+          <div v-else-if="translation.cues?.length" class="subtitle-section-editor">
             <div class="subtitle-editor-toolbar">
               <div class="subtitle-editor-context"><strong>{{ subtitleLesson.title }} · Filipino subtitles</strong><small>{{ currentSection(translationSections(translation.operation_id), translationSectionIndexes, translation.operation_id)?.range }} · Section {{ (translationSectionIndexes[translation.operation_id] ?? 0) + 1 }} of {{ translationSections(translation.operation_id).length }}</small><span class="category-state" :class="translation.approved ? 'available' : 'archived'">{{ translation.approved ? 'Approved · revise' : 'Pending review' }}</span></div>
               <label class="subtitle-section-picker">Go to section<select :value="translationSectionIndexes[translation.operation_id] ?? 0" @change="navigateSection(translation.operation_id, translationSections(translation.operation_id), translationSectionIndexes, translationVisitedSections, $event)"><option v-for="(section, sectionIndex) in translationSections(translation.operation_id)" :key="section.key" :value="sectionIndex">Section {{ sectionIndex + 1 }} · {{ section.range }}</option></select></label>
@@ -711,12 +730,12 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
             </div>
             <div class="subtitle-cue-list filipino-cue-review"><article v-for="cue in currentSection(translationSections(translation.operation_id), translationSectionIndexes, translation.operation_id)?.cues || []" :key="cue.index" class="filipino-cue-row subtitle-cue-card"><small class="subtitle-cue-timing">Cue {{ cue.index }} · {{ cue.start }} → {{ cue.end }}</small><div class="filipino-source-text"><strong>English source</strong><p>{{ sourceEnglishText(translation.operation_id, cue.index) }}</p></div><label class="filipino-translation-label" :for="`fil-cue-${translation.operation_id}-${cue.index}`">Filipino translation</label><textarea :id="`fil-cue-${translation.operation_id}-${cue.index}`" :value="translationCueDrafts[translation.operation_id][translationCuePosition(translation.operation_id, cue.index)]?.text" :disabled="translation.status !== 'succeeded'" rows="4" class="subtitle-long-editor subtitle-cue-input" :aria-label="`Filipino cue ${cue.index}`" @input="updateTranslationCue(translation.operation_id, cue.index, $event)"></textarea></article></div>
           </div>
-          <textarea v-else v-model="translationDrafts[translation.operation_id]" class="subtitle-long-editor filipino-legacy-editor" :disabled="translation.status !== 'succeeded'" rows="12" aria-label="Filipino translation draft"></textarea>
+          <textarea v-else-if="!translation.cue_editor_active" v-model="translationDrafts[translation.operation_id]" class="subtitle-long-editor filipino-legacy-editor" :disabled="translation.status !== 'succeeded'" rows="12" aria-label="Filipino translation draft"></textarea>
           <div v-if="!translation.cues?.length" class="subtitle-actions subtitle-persistent-actions"><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded' || subtitleDraftSaving[`translation-${translation.operation_id}`]" @click="saveFilipinoTranslation(translation.operation_id)">{{ subtitleDraftSaving[`translation-${translation.operation_id}`] ? 'Saving…' : 'Save Changes' }}</button><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded'" @click="approveFilipinoSubtitle(translation.operation_id)">{{ translation.approved ? 'Approve revised Filipino SRT' : 'Approve Filipino subtitles' }}</button></div>
-          <div class="subtitle-actions"><label>Optional timed Filipino SRT override<input type="file" accept=".srt,application/x-subrip,text/plain" :aria-label="`Filipino SRT for translation ${translation.operation_id}`" @change="chooseSubtitleFile(translation.operation_id, $event)"></label></div>
+          <div v-if="!translation.cue_editor_active" class="subtitle-actions"><label>Optional timed Filipino SRT override<input type="file" accept=".srt,application/x-subrip,text/plain" :aria-label="`Filipino SRT for translation ${translation.operation_id}`" @change="chooseSubtitleFile(translation.operation_id, $event)"></label></div>
           <p v-if="isTranslationDraftDirty(translation.operation_id)" class="subtitle-unsaved-note" role="status">Unsaved changes. They will remain in this workspace while you move between sections.</p>
-          <small v-if="translation.cue_timed">Cue order and timestamps are inherited from the exact approved English SRT version.</small>
-          <small v-else>Legacy text-only translations require a timed SRT upload before approval.</small>
+          <small v-if="!translation.cue_editor_active && translation.cue_timed">Cue order and timestamps are inherited from the exact approved English SRT version.</small>
+          <small v-else-if="!translation.cue_editor_active">Legacy text-only translations require a timed SRT upload before approval.</small>
         </article>
       </section>
 
