@@ -89,13 +89,21 @@ class SubtitleGenerationFilipinoWorkflowService
             $draft = $this->draftContents($generation, $operation);
             return ['generation_uuid' => $generation->uuid, 'operation_id' => $operation->id,
                 'source_english_version_uuid' => $source->uuid, 'status' => $operation->status,
-                'srt_text' => $draft, 'cues' => $this->cues->parse($draft), 'approved' => ($operation->result['approval_statuses']['fil'] ?? null) === 'approved'];
+                'srt_text' => $draft, 'cues' => $this->cues->parse($draft),
+                'cue_editor_active' => \App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)
+                    ->where('language', 'fil')->where('source_translation_operation_id', $operation->id)->exists(),
+                'cue_aggregate_ready' => isset($operation->result['subtitle_cue_aggregation']),
+                'approved' => ($operation->result['approval_statuses']['fil'] ?? null) === 'approved'];
         });
     }
 
     public function saveDraft(Lesson $lesson, string $generationUuid, int $operationId, string $contents): array
     {
         return $this->withOperation($lesson, $generationUuid, $operationId, function (SubtitleGeneration $generation, SubtitleGenerationEnglishVersion $source, AiOperationUsage $operation) use ($contents): array {
+            if (\App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)->where('language', 'fil')
+                ->where('source_translation_operation_id', $operation->id)->exists()) {
+                throw new RuntimeException('This translation is using Filipino cue timing. Edit or approve it through the cue editor.');
+            }
             [, $sourceCues] = $this->readEnglish($generation, $source);
             $candidate = $this->validateCandidate($contents, $sourceCues);
             $path = rtrim($generation->workspace_reference, '/\\').'/filipino-drafts/'.$operation->id.'.srt';
@@ -111,6 +119,35 @@ class SubtitleGenerationFilipinoWorkflowService
         });
     }
 
+    /** Save only an SRT produced by the active, source-linked Filipino cue set. */
+    public function saveIndependentCueDraft(Lesson $lesson, string $generationUuid, int $operationId, string $contents, string $cueSetUuid): array
+    {
+        return $this->withOperation($lesson, $generationUuid, $operationId,
+            function (SubtitleGeneration $generation, SubtitleGenerationEnglishVersion $source, AiOperationUsage $operation) use ($contents, $cueSetUuid): array {
+                $set = \App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)->where('language', 'fil')
+                    ->where('cue_set_uuid', $cueSetUuid)->where('source_english_version_id', $source->id)
+                    ->where('source_translation_operation_id', $operation->id)->orderBy('cue_order')->get();
+                if ($set->isEmpty()) throw new RuntimeException('The Filipino cue set does not belong to this approved source and translation.');
+                $candidate = $this->validateIndependentCueSrt($generation, $contents);
+                $this->assertCandidateMatchesCueSet($candidate, $set->all());
+                $hash = hash('sha256', $contents);
+                $path = rtrim($generation->workspace_reference, '/\\').'/filipino-drafts/'.$operation->id.'-cue-'.$hash.'.srt';
+                $this->assertConfined($path, $generation->workspace_reference);
+                if (!Storage::disk('local')->exists($path) && !Storage::disk('local')->put($path, $contents)) {
+                    throw new RuntimeException('The Filipino cue aggregate could not be saved privately.');
+                }
+                $result = is_array($operation->result) ? $operation->result : [];
+                $result['subtitle_draft'] = ['text' => implode("\n", array_column($candidate, 'text')), 'cues' => $candidate,
+                    'srt_path' => $path, 'srt_sha256' => $hash, 'updated_at' => now()->toIso8601String()];
+                $result['subtitle_cue_aggregation'] = ['cue_set_uuid' => $cueSetUuid,
+                    'source_english_version_uuid' => $source->uuid, 'sha256' => $hash, 'artifact_reference' => $path,
+                    'cue_count' => count($candidate), 'aggregated_at' => now()->toIso8601String()];
+                $result['approval_statuses']['fil'] = 'pending_review';
+                $operation->update(['result' => $result]);
+                return ['operation_id' => $operation->id, 'cue_set_uuid' => $cueSetUuid, 'sha256' => $hash, 'path' => $path];
+            });
+    }
+
     public function approve(Lesson $lesson, string $generationUuid, int $operationId, int $adminId, ?UploadedFile $upload = null, ?string $srtText = null): array
     {
         if ($upload && (strtolower($upload->getClientOriginalExtension()) !== 'srt' || $upload->getSize() > 5 * 1024 * 1024)) throw new RuntimeException('Upload an SRT file no larger than 5 MB.');
@@ -119,7 +156,22 @@ class SubtitleGenerationFilipinoWorkflowService
         return $this->withOperation($lesson, $generationUuid, $operationId, function (SubtitleGeneration $generation, SubtitleGenerationEnglishVersion $source, AiOperationUsage $operation) use ($adminId, $submitted): array {
             [$englishSrt, $englishCues] = $this->readEnglish($generation, $source);
             $contents = $submitted ?? $this->draftContents($generation, $operation);
-            $candidate = $this->validateCandidate($contents, $englishCues);
+            $hasCueSet = \App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)->where('language', 'fil')
+                ->where('source_translation_operation_id', $operation->id)->exists();
+            if ($hasCueSet) {
+                $aggregation = $operation->result['subtitle_cue_aggregation'] ?? null;
+                if (!is_array($aggregation) || ($aggregation['source_english_version_uuid'] ?? null) !== $source->uuid
+                    || !is_string($aggregation['sha256'] ?? null) || !hash_equals($aggregation['sha256'], hash('sha256', $contents))) {
+                    throw new RuntimeException('Finish timing and aggregate the current Filipino cue set before approval.');
+                }
+                $candidate = $this->validateIndependentCueSrt($generation, $contents);
+                $set = \App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)->where('language', 'fil')
+                    ->where('cue_set_uuid', $aggregation['cue_set_uuid'] ?? null)->where('source_english_version_id', $source->id)
+                    ->where('source_translation_operation_id', $operation->id)->orderBy('cue_order')->get();
+                $this->assertCandidateMatchesCueSet($candidate, $set->all());
+            } else {
+                $candidate = $this->validateCandidate($contents, $englishCues);
+            }
             $hash = hash('sha256', $contents);
             $existing = $generation->filipinoVersions()->where('source_english_version_id', $source->id)->where('sha256', $hash)->first();
             if ($existing) {
@@ -227,6 +279,66 @@ class SubtitleGenerationFilipinoWorkflowService
         $candidate = $this->cues->parse($contents);
         $this->cues->assertSameTiming($sourceCues, $candidate);
         return $candidate;
+    }
+
+    private function validateIndependentCueSrt(SubtitleGeneration $generation, string $contents): array
+    {
+        if (strlen($contents) > 5 * 1024 * 1024 || !mb_check_encoding($contents, 'UTF-8')) {
+            throw new RuntimeException('The Filipino SRT must be valid UTF-8 and no larger than 5 MB.');
+        }
+        if ($generation->expected_timeline_start_seconds === null || $generation->expected_timeline_end_seconds === null) {
+            throw new RuntimeException('The generation has no validated audio bounds for Filipino cue approval.');
+        }
+        $cues = $this->cues->parse($contents);
+        $rules = config('subtitle_cues.rules', []);
+        $audioStart = (int) round((float) $generation->expected_timeline_start_seconds * 1000);
+        $audioEnd = (int) round((float) $generation->expected_timeline_end_seconds * 1000);
+        $previousEnd = null;
+        foreach ($cues as $position => $cue) {
+            $start = $this->toMilliseconds($cue['start']);
+            $end = $this->toMilliseconds($cue['end']);
+            $duration = $end - $start;
+            $lines = preg_split('/\R/u', trim($cue['text'])) ?: [];
+            if ((int) $cue['index'] !== $position + 1) throw new RuntimeException('Filipino cue indexes must be contiguous and ordered.');
+            if ($start < $audioStart || $end > $audioEnd) throw new RuntimeException('A Filipino cue is outside the lesson audio range.');
+            if ($duration < (int) ($rules['min_duration_ms'] ?? 830) || $duration > (int) ($rules['max_duration_ms'] ?? 7000)) {
+                throw new RuntimeException('A Filipino cue duration is outside the configured limits.');
+            }
+            if ($previousEnd !== null && $start < $previousEnd) throw new RuntimeException('Filipino cues overlap or are out of order.');
+            if (count($lines) > (int) ($rules['max_lines'] ?? 2)) throw new RuntimeException('A Filipino cue exceeds the configured line count.');
+            foreach ($lines as $line) if (mb_strlen($line, 'UTF-8') > (int) ($rules['max_line_chars'] ?? 42)) {
+                throw new RuntimeException('A Filipino subtitle line exceeds the configured length.');
+            }
+            if (mb_strlen(trim($cue['text']), 'UTF-8') / ($duration / 1000) > (int) ($rules['max_reading_cps'] ?? 20)) {
+                throw new RuntimeException('A Filipino cue exceeds the configured maximum reading speed.');
+            }
+            $previousEnd = $end;
+        }
+        return $cues;
+    }
+
+    private function assertCandidateMatchesCueSet(array $candidate, array $set): void
+    {
+        if ($set === [] || count($candidate) !== count($set)) {
+            throw new RuntimeException('The Filipino SRT cue count differs from its validated cue set.');
+        }
+        foreach ($candidate as $index => $cue) {
+            $sourceCue = $set[$index];
+            if ((int) $cue['index'] !== (int) $sourceCue->cue_order || $cue['text'] !== $sourceCue->text
+                || $this->toMilliseconds($cue['start']) !== (int) $sourceCue->start_ms
+                || $this->toMilliseconds($cue['end']) !== (int) $sourceCue->end_ms) {
+                throw new RuntimeException('The Filipino SRT must match the corrected text and timing of every cue.');
+            }
+        }
+    }
+
+    private function toMilliseconds(string $timestamp): int
+    {
+        if (!preg_match('/^(\d{2,}):(\d{2}):(\d{2}),(\d{3})$/', $timestamp, $matches)) {
+            throw new RuntimeException('A Filipino SRT timestamp is invalid.');
+        }
+        if ((int) $matches[2] > 59 || (int) $matches[3] > 59) throw new RuntimeException('A Filipino SRT timestamp is invalid.');
+        return (((int) $matches[1] * 60 + (int) $matches[2]) * 60 + (int) $matches[3]) * 1000 + (int) $matches[4];
     }
 
     private function setApprovedDraft(SubtitleGeneration $generation, AiOperationUsage $operation, string $contents, array $cues, string $versionUuid): void

@@ -159,10 +159,14 @@ class SubtitleGenerationEnglishApprovalService
             throw new RuntimeException('The generated English SRT failed its integrity check.');
         }
         $parsed = $this->cues->parse($contents);
-        foreach (['all_chunks_succeeded', 'all_word_timestamps_valid', 'audio_coverage_contiguous', 'chronological_words', 'srt_cues_valid'] as $validation) {
+        foreach (['all_chunks_succeeded', 'audio_coverage_contiguous', 'chronological_words', 'srt_cues_valid'] as $validation) {
             if (($generation->validation_metadata['validation'][$validation] ?? false) !== true) {
                 throw new RuntimeException('This generation does not have complete validated word timestamps and lesson-wide SRT structure.');
             }
+        }
+        if (($generation->validation_metadata['validation']['all_word_timestamps_valid'] ?? false) !== true
+            && ($generation->validation_metadata['cue_validation']['valid'] ?? false) !== true) {
+            throw new RuntimeException('This generation has neither complete word timestamps nor independently validated subtitle cue timings.');
         }
         return [$contents, $parsed, $expectedHash];
     }
