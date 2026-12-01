@@ -395,9 +395,9 @@ button, a, input { -webkit-tap-highlight-color: transparent; }
 .cue-editor-progress { display: grid; min-width: min(280px, 100%); gap: 6px; justify-items: end; }
 .cue-editor-progress progress { width: 100%; accent-color: var(--brand-blue); }
 .cue-editor-layout { display: grid; grid-template-columns: minmax(250px, 330px) minmax(0, 1fr); gap: 16px; }
-.cue-list-panel, .cue-panel, .cue-video-panel { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-subtle, #f8faff); }
+.cue-list-panel, .cue-panel, .cue-video-panel { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-subtle, #f8faff); max-height: 1190px;}
 .cue-list-panel h3, .cue-panel h3 { margin: 0 0 10px; }
-.cue-list-scroll { display: grid; max-height: 620px; overflow: auto; margin-top: 10px; }
+.cue-list-scroll { display: grid; max-height: 90%; overflow: auto; margin-top: 10px; }
 .cue-list-item { display: grid; grid-template-columns: 30px minmax(0, 1fr) 22px; gap: 8px; align-items: start; padding: 11px 8px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
 .cue-list-item.selected { border-left: 3px solid var(--brand-blue); background: color-mix(in srgb, var(--brand-blue) 10%, white); }
 .cue-list-item > span:nth-child(2) { line-height: 1.45; overflow-wrap: anywhere; }
@@ -421,11 +421,11 @@ button, a, input { -webkit-tap-highlight-color: transparent; }
 .cue-panel { display: grid; align-content: start; gap: 9px; }
 .cue-panel label { display: grid; gap: 5px; font-weight: 650; }
 .cue-panel input { min-width: 0; width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 7px; font-variant-numeric: tabular-nums; }
-.cue-readonly-text { padding: 10px; border-radius: 8px; background: #eaf1ff; font-size: 1.06rem; font-weight: 700; white-space: pre-wrap; }
+.cue-readonly-text { padding: 10px; border-radius: 8px; background: #eaf1ff; font-size: 1.06rem; font-weight: 700; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word;}
 .cue-validation-list { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
 .cue-validation-list .ok { color: #168650; }.cue-validation-list .warning { color: #a76300; }.cue-validation-list .error { color: #b32828; }
 .cue-history { max-height: 180px; overflow: auto; font-size: 12px; }
-.cue-preview { display: grid; min-height: 120px; place-items: center; padding: 16px; border-radius: 8px; background: #131c2a; color: white; text-align: center; font-size: 1.2rem; font-weight: 700; white-space: pre-wrap; }
+.cue-preview { display: grid; min-height: 120px; place-items: center; padding: 16px; border-radius: 8px; background: #131c2a; color: white; text-align: center; font-size: 1.2rem; font-weight: 700; white-space: pre-wrap; word-break: break-all; overflow-wrap: break-word;}
 .cue-preview-panel small { text-align: center; }
 .success-button { padding: 11px 18px; border: 0; border-radius: 9px; background: #14864f; color: white; font-weight: 750; }
 .success-button:disabled, .cue-editor-footer button:disabled { opacity: .5; cursor: not-allowed; }

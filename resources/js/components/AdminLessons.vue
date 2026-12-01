@@ -249,11 +249,27 @@ function selectTranscriptAudio(transcript: any) {
   if (transcriptAudioUrl.value !== transcript.audio.url) {
     transcriptAudioLoading.value = true;
     transcriptAudioUrl.value = transcript.audio.url;
-    void nextTick(() => transcriptAudio.value?.load());
+    void nextTick(() => { transcriptAudio.value?.load(); void playTranscriptAudioWhenReady(); });
     return;
   }
   seekTranscriptAudio();
+  void playTranscriptAudioWhenReady();
 }
+async function playTranscriptAudioWhenReady() {
+  const player = transcriptAudio.value;
+  if (!player) return;
+  if (player.readyState < 1) await new Promise<void>(resolve => {
+    const finish = () => { player.removeEventListener('loadedmetadata', finish); player.removeEventListener('error', finish); resolve(); };
+    player.addEventListener('loadedmetadata', finish, { once: true }); player.addEventListener('error', finish, { once: true });
+  });
+  if (player.readyState < 1) return;
+  seekTranscriptAudio();
+  try { await player.play(); } catch { transcriptAudioError.value = 'Audio playback could not start. Use the player controls to try again.'; }
+}
+function onOtherSubtitleAudioPlay(event: Event) {
+  if ((event as CustomEvent<HTMLAudioElement>).detail !== transcriptAudio.value) transcriptAudio.value?.pause();
+}
+function onTranscriptAudioPlay() { window.dispatchEvent(new CustomEvent('subtitle-audio-play', { detail: transcriptAudio.value })); }
 function seekTranscriptAudio() {
   const player = transcriptAudio.value;
   if (!player || pendingTranscriptAudioSeek === null || player.readyState < 1) return;
@@ -594,8 +610,8 @@ async function approveFilipinoSubtitle(translationId: number) {
 }
 let searchTimer: ReturnType<typeof setTimeout>;
 function searchChanged() { clearTimeout(searchTimer); page.value = 1; searchTimer = setTimeout(load, 250); }
-onMounted(() => { window.addEventListener('beforeunload', warnBeforeUnload); resetForm(); void load(); });
-onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunload', warnBeforeUnload); });
+onMounted(() => { window.addEventListener('beforeunload', warnBeforeUnload); window.addEventListener('subtitle-audio-play', onOtherSubtitleAudioPlay); resetForm(); void load(); });
+onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunload', warnBeforeUnload); window.removeEventListener('subtitle-audio-play', onOtherSubtitleAudioPlay); transcriptAudio.value?.pause(); });
 </script>
 
 <template>
@@ -608,7 +624,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
     <template v-if="subtitleWorkflow">
       <div v-if="subtitleWorkflow.transcripts.some(item => item.audio?.url)" class="subtitle-shared-audio" aria-label="Shared lesson audio player">
         <strong>Lesson recording</strong>
-        <div class="subtitle-shared-audio-controls"><button class="secondary-button" type="button" :disabled="!transcriptAudioUrl" aria-label="Seek backward 10 seconds" @click="skipTranscriptAudio(-10)">−10s</button><audio ref="transcriptAudio" :src="transcriptAudioUrl || undefined" controls preload="metadata" aria-label="Full lesson audio" @loadstart="transcriptAudioLoading = true" @loadedmetadata="seekTranscriptAudio" @error="transcriptAudioLoading = false; transcriptAudioError = 'The prepared lesson audio could not be loaded.'"></audio><button class="secondary-button" type="button" :disabled="!transcriptAudioUrl" aria-label="Seek forward 10 seconds" @click="skipTranscriptAudio(10)">+10s</button></div>
+        <div class="subtitle-shared-audio-controls"><button class="secondary-button" type="button" :disabled="!transcriptAudioUrl" aria-label="Seek backward 10 seconds" @click="skipTranscriptAudio(-10)">−10s</button><audio ref="transcriptAudio" :src="transcriptAudioUrl || undefined" controls preload="metadata" aria-label="Full lesson audio" @play="onTranscriptAudioPlay" @loadstart="transcriptAudioLoading = true" @loadedmetadata="seekTranscriptAudio" @error="transcriptAudioLoading = false; transcriptAudioError = 'The prepared lesson audio could not be loaded.'"></audio><button class="secondary-button" type="button" :disabled="!transcriptAudioUrl" aria-label="Seek forward 10 seconds" @click="skipTranscriptAudio(10)">+10s</button></div>
         <small v-if="transcriptAudioLoading" class="muted" role="status">Loading prepared lesson audio…</small>
         <small v-if="transcriptAudioError" class="student-error" role="alert">{{ transcriptAudioError }}</small>
         <small v-else class="muted">Select a transcript section to seek to its position. Audio time starts at the prepared audio timeline offset.</small>

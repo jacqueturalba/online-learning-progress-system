@@ -33,6 +33,7 @@ class AdminSubtitleCueController extends Controller
         try {
             $operationId = $request->query('operation_id') === null ? null : (int) $request->query('operation_id');
             $data = $cues->show($lesson, $generation, $language, $operationId);
+            $data['validation_rules'] = config('subtitle_cues.rules', []);
             $operation = AiOperationUsage::query()->where('lesson_id', $lesson->id)->where('service', 'audio_preparation')
                 ->where('status', 'succeeded')->latest('id')->get()->first(fn ($item) => ($item->result['generation_uuid'] ?? null) === $generation);
             $prepared = $operation?->result['preparation'] ?? [];
@@ -40,7 +41,8 @@ class AdminSubtitleCueController extends Controller
                 ? route('admin.subtitles.audio', [$lesson->id, $operation->id]) : null;
             $data['audio_duration_ms'] = is_numeric($prepared['duration_seconds'] ?? null) ? (int) round($prepared['duration_seconds'] * 1000) : null;
             $data['audio_timeline_start_ms'] = is_numeric($prepared['timeline_start_seconds'] ?? null) ? (int) round($prepared['timeline_start_seconds'] * 1000) : 0;
-            $data['video_url'] = route('admin.subtitles.generation-video', [$lesson->id, $generation]);
+            $data['video_url'] = $lesson->video_path && Storage::disk('local')->exists($lesson->video_path)
+                ? route('admin.subtitles.generation-video', [$lesson->id, $generation]) : null;
             $data['waveform_url'] = route('admin.subtitles.generation-waveform', [$lesson->id, $generation]);
             return response()->json($data, 200, ['Cache-Control' => 'private, no-store']);
         } catch (RuntimeException $exception) { throw ValidationException::withMessages(['generation' => $exception->getMessage()]); }

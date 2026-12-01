@@ -331,7 +331,10 @@ class AdminSubtitleWorkflowController extends Controller
 
         // Only serve the full-length audio at the generated workspace's fixed
         // audio.mp3 location. Never accept a caller-provided storage path.
-        if (!is_string($workspace) || !preg_match('~^'.preg_quote($temporaryRoot, '~').'/[0-9a-f-]{36}$~i', $workspace)
+        $legacyWorkspace = is_string($workspace) && preg_match('~^'.preg_quote($temporaryRoot, '~').'/[0-9a-f-]{36}$~i', $workspace) === 1;
+        $generationWorkspace = is_string($workspace) && preg_match('~^'.preg_quote($temporaryRoot, '~').'/generations/([0-9a-f-]{36})$~i', $workspace, $matches) === 1
+            && is_string($result['generation_uuid'] ?? null) && strcasecmp($matches[1], $result['generation_uuid']) === 0;
+        if ((!$legacyWorkspace && !$generationWorkspace)
             || $audioPath !== $workspace.'/audio.mp3') abort(404);
 
         $disk = Storage::disk('local');

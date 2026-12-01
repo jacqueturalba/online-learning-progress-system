@@ -28,15 +28,21 @@ const isDirty = computed(() => !!selected.value && (parsedStart.value !== select
 const cueDuration = computed(() => parsedStart.value !== null && parsedEnd.value !== null ? parsedEnd.value - parsedStart.value : null);
 const validation = computed(() => {
   const result: Array<{ label: string; state: 'ok' | 'warning' | 'error' }> = [];
+  const rules = cueApi.value?.validation_rules || { min_duration_ms: 830, max_duration_ms: 7000, max_line_chars: 42, max_lines: 2, max_reading_cps: 20 };
+  const minDuration = Number(rules.min_duration_ms ?? 830), maxDuration = Number(rules.max_duration_ms ?? 7000);
+  const maxLines = Number(rules.max_lines ?? 2), maxLineChars = Number(rules.max_line_chars ?? 42), maxReadingCps = Number(rules.max_reading_cps ?? 20);
   result.push({ label: 'Valid start and end values', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= 0 && parsedEnd.value > parsedStart.value ? 'ok' : 'error' });
-  result.push({ label: 'Within available audio', state: parsedEnd.value !== null && parsedEnd.value <= timelineStartMs.value + durationMs.value ? 'ok' : 'error' });
-  result.push({ label: 'Duration 0.830–7.000 seconds', state: cueDuration.value !== null && cueDuration.value >= 830 && cueDuration.value <= 7000 ? 'ok' : 'error' });
-  result.push({ label: 'At most two subtitle lines', state: selected.value && selected.value.text.split(/\r?\n/).length <= 2 ? 'ok' : 'error' });
+  result.push({ label: 'Within available audio', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= timelineStartMs.value && parsedEnd.value <= timelineStartMs.value + durationMs.value ? 'ok' : 'error' });
+  const durationLabel = cueDuration.value === null ? 'Duration unavailable' : `Duration ${(cueDuration.value / 1000).toFixed(3)}s (allowed ${(minDuration / 1000).toFixed(3)}–${(maxDuration / 1000).toFixed(3)}s)`;
+  result.push({ label: durationLabel, state: cueDuration.value !== null && cueDuration.value >= minDuration && cueDuration.value <= maxDuration ? 'ok' : 'error' });
+  const lines = selected.value?.text.split(/\r?\n/) || [];
+  result.push({ label: `At most ${maxLines} subtitle lines`, state: selected.value && lines.length <= maxLines ? 'ok' : 'error' });
+  result.push({ label: `Each line at most ${maxLineChars} characters`, state: selected.value && lines.every(line => Array.from(line).length <= maxLineChars) ? 'ok' : 'error' });
   if (selected.value && parsedStart.value !== null && parsedEnd.value !== null) {
     const prior = cues.value[selectedIndex.value - 1], next = cues.value[selectedIndex.value + 1];
     result.push({ label: 'No neighboring cue overlaps', state: (!prior || prior.end_ms === null || parsedStart.value >= prior.end_ms) && (!next || next.start_ms === null || parsedEnd.value <= next.start_ms) ? 'ok' : 'error' });
-    const cps = selected.value.text.trim().length / Math.max(0.001, (parsedEnd.value - parsedStart.value) / 1000);
-    result.push({ label: 'Reading speed acceptable', state: cps <= 25 ? 'ok' : 'warning' });
+    const cps = Array.from(selected.value.text.trim()).length / Math.max(0.001, (parsedEnd.value - parsedStart.value) / 1000);
+    result.push({ label: `Reading speed at most ${maxReadingCps} characters/second`, state: cps <= maxReadingCps ? 'ok' : 'error' });
   }
   return result;
 });
@@ -115,7 +121,13 @@ function onVideoSeek() {
   audioNowMs.value = Math.round(audio.value.currentTime * 1000);
   queueMicrotask(() => { syncingMedia = false; });
 }
-function onAudioPlay() { if (showVideo.value && video.value) { video.value.currentTime = playheadMs.value / 1000; video.value.playbackRate = audio.value?.playbackRate || speed.value; void video.value.play().catch(() => {}); } }
+function onAudioPlay() {
+  window.dispatchEvent(new CustomEvent('subtitle-audio-play', { detail: audio.value }));
+  if (showVideo.value && video.value) { video.value.currentTime = playheadMs.value / 1000; video.value.playbackRate = audio.value?.playbackRate || speed.value; void video.value.play().catch(() => {}); }
+}
+function onOtherSubtitleAudioPlay(event: Event) {
+  if ((event as CustomEvent<HTMLAudioElement>).detail !== audio.value) { audio.value?.pause(); video.value?.pause(); }
+}
 function onAudioPause() { video.value?.pause(); }
 function onVideoPlay() {
   if (!audio.value || syncingMedia) return;
@@ -211,9 +223,10 @@ onMounted(() => {
   showVideo.value = sessionStorage.getItem(`subtitle-video-preview-${props.generationUuid}`) === '1';
   videoRequested.value = showVideo.value;
   window.addEventListener('beforeunload', beforeUnload);
+  window.addEventListener('subtitle-audio-play', onOtherSubtitleAudioPlay);
   void load();
 });
-onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); video.value?.pause(); audio.value?.pause(); });
+onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('subtitle-audio-play', onOtherSubtitleAudioPlay); video.value?.pause(); audio.value?.pause(); });
 </script>
 
 <template>
@@ -228,10 +241,11 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); vi
     <div v-else-if="cues.length" class="cue-editor-layout">
       <aside class="cue-list-panel"><h3>Subtitle cues</h3><label class="sr-only" for="cue-jump">Go to cue</label><input id="cue-jump" type="number" min="1" :max="cues.length" :value="selectedIndex + 1" @change="jumpToCue(($event.target as HTMLInputElement).value)"><div class="cue-list-scroll"><button v-for="(cue, index) in cues" :key="cue.id" type="button" class="cue-list-item" :class="{ selected: index === selectedIndex }" @click="selectCue(index)"><strong>{{ index + 1 }}</strong><span>{{ millisecondsToTimestamp(cue.start_ms) || 'Needs timing' }} – {{ millisecondsToTimestamp(cue.end_ms) || 'Needs timing' }}<br>{{ cue.text }}</span><span :class="cue.correction_status === 'corrected' ? 'cue-ok' : cue.validation_status !== 'valid' ? 'cue-warning' : 'cue-pending'">{{ cue.correction_status === 'corrected' ? '✓' : cue.validation_status !== 'valid' ? '!' : '○' }}</span></button></div></aside>
       <main class="cue-editor-main">
-        <section v-if="showVideo && videoRequested" class="cue-video-panel"><div class="cue-panel-heading"><strong>Video preview (optional)</strong><button class="secondary-button" type="button" @click="toggleVideo">Hide Video</button></div><video ref="video" v-show="showVideo" :src="cueApi.video_url" preload="none" controls playsinline @seeking="onVideoSeek" @play="onVideoPlay" @pause="onVideoPause" @error="videoError = 'Video preview is unavailable. Audio correction remains available.'"></video><p v-if="videoError" class="muted">{{ videoError }}</p></section>
+        <section v-if="showVideo && videoRequested" class="cue-video-panel"><div class="cue-panel-heading"><strong>Video preview (optional)</strong><button class="secondary-button" type="button" @click="toggleVideo">Hide Video</button></div><video v-if="cueApi.video_url" ref="video" v-show="showVideo" :src="cueApi.video_url" preload="none" controls playsinline @seeking="onVideoSeek" @play="onVideoPlay" @pause="onVideoPause" @error="videoError = 'Video preview is unavailable. Audio correction remains available.'"></video><p v-if="!cueApi.video_url" class="muted">No lesson video is available. Audio correction remains available.</p><p v-if="videoError" class="muted">{{ videoError }}</p></section>
         <div class="cue-panel-heading"><strong>Audio waveform & timing</strong><div><button class="secondary-button" type="button" aria-label="Zoom out waveform" :disabled="zoom <= 1" @click="zoom = Math.max(1, zoom / 2)">−</button><span class="cue-zoom-label">{{ Math.round(zoom * 100) }}%</span><button class="secondary-button" type="button" aria-label="Zoom in waveform" :disabled="zoom >= 8" @click="zoom = Math.min(8, zoom * 2)">+</button><button class="secondary-button" type="button" @click="toggleVideo">{{ showVideo ? 'Hide Video' : 'Show Video' }}</button></div></div>
         <div class="cue-audio-panel">
           <audio ref="audio" :src="cueApi.audio_url || undefined" preload="metadata" controls @timeupdate="onAudioTime" @play="onAudioPlay" @pause="onAudioPause" @loadedmetadata="onAudioTime" @error="error = 'Prepared lesson audio is unavailable. Timing fields remain available.'"></audio>
+          <p v-if="!cueApi.audio_url" class="muted">Prepared lesson audio is unavailable. Timing fields remain available.</p>
           <div class="cue-audio-toolbar"><span>{{ millisecondsToTimestamp(playheadMs) }} / {{ millisecondsToTimestamp(timelineStartMs + durationMs) }}</span><label>Speed <select :value="speed" @change="changeSpeed(($event.target as HTMLSelectElement).value)"><option value="0.75">0.75×</option><option value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select></label><label>Context <select v-model.number="contextMs"><option :value="500">0.5s</option><option :value="1000">1s</option><option :value="2000">2s</option></select></label></div>
         </div>
         <div ref="waveform" class="cue-waveform" :style="cueApi.waveform_url ? { backgroundImage: `url(${cueApi.waveform_url})`, backgroundSize: `${zoom * 100}% 100%`, backgroundPosition: `${zoom <= 1 ? 50 : ((visibleStartMs - timelineStartMs) / Math.max(1, durationMs - visibleDurationMs)) * 100}% center` } : {}" role="slider" aria-label="Lesson audio waveform timeline" tabindex="0" @pointerdown="seekWave" @pointermove="markerMove" @pointerup="dragMarker = null" @pointercancel="dragMarker = null">

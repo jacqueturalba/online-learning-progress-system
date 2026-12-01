@@ -80,6 +80,51 @@ it('marks timing unknown rather than inventing timestamps for words without sour
         ->and($cues[0]['timing_status'])->toBe('needs_review')->and($cues[0]['segmentation_metadata']['manual_timing_required'])->toBeTrue();
 });
 
+it('reconstructs spaces and punctuation when recognized word tokens omit whitespace', function () {
+    $cues = app(SubtitleCueSegmentationService::class)->segment([
+        ['text' => 'The', 'start_ms' => 1000, 'end_ms' => 1200, 'chunk_id' => 1, 'source_word_index' => 0],
+        ['text' => 'Lord', 'start_ms' => 1210, 'end_ms' => 1500, 'chunk_id' => 1, 'source_word_index' => 1],
+        ['text' => ',', 'start_ms' => 1510, 'end_ms' => 1550, 'chunk_id' => 1, 'source_word_index' => 2],
+        ['text' => 'he', 'start_ms' => 1560, 'end_ms' => 1700, 'chunk_id' => 1, 'source_word_index' => 3],
+        ['text' => "'s", 'start_ms' => 1710, 'end_ms' => 1800, 'chunk_id' => 1, 'source_word_index' => 4],
+        ['text' => 'good.', 'start_ms' => 1810, 'end_ms' => 2200, 'chunk_id' => 1, 'source_word_index' => 5],
+    ]);
+
+    expect($cues)->toHaveCount(1)->and($cues[0]['text'])->toBe("The Lord, he's good.");
+
+    $filipino = app(SubtitleCueSegmentationService::class)->segment([
+        ['text' => 'Mahal', 'start_ms' => null, 'end_ms' => null, 'chunk_id' => 0, 'source_word_index' => 0],
+        ['text' => 'na', 'start_ms' => null, 'end_ms' => null, 'chunk_id' => 0, 'source_word_index' => 1],
+        ['text' => 'Diyos,', 'start_ms' => null, 'end_ms' => null, 'chunk_id' => 0, 'source_word_index' => 2],
+        ['text' => 'salamat.', 'start_ms' => null, 'end_ms' => null, 'chunk_id' => 0, 'source_word_index' => 3],
+    ]);
+    expect($filipino)->toHaveCount(1)->and($filipino[0]['text'])->toBe('Mahal na Diyos, salamat.');
+});
+
+it('keeps punctuation attached when provider word tokens include surrounding whitespace', function () {
+    $cues = app(SubtitleCueSegmentationService::class)->segment([
+        ['text' => 'The ', 'start_ms' => 1000, 'end_ms' => 1200, 'chunk_id' => 1, 'source_word_index' => 0],
+        ['text' => 'Lord ', 'start_ms' => 1210, 'end_ms' => 1500, 'chunk_id' => 1, 'source_word_index' => 1],
+        ['text' => ', ', 'start_ms' => 1510, 'end_ms' => 1550, 'chunk_id' => 1, 'source_word_index' => 2],
+        ['text' => 'he ', 'start_ms' => 1560, 'end_ms' => 1700, 'chunk_id' => 1, 'source_word_index' => 3],
+        ['text' => "'s ", 'start_ms' => 1710, 'end_ms' => 1800, 'chunk_id' => 1, 'source_word_index' => 4],
+        ['text' => 'good.', 'start_ms' => 1810, 'end_ms' => 2200, 'chunk_id' => 1, 'source_word_index' => 5],
+    ]);
+
+    expect($cues)->toHaveCount(1)->and($cues[0]['text'])->toBe("The Lord, he's good.");
+});
+
+it('rejects cue corrections before the prepared audio timeline start', function () {
+    [$lesson, $generation, $admin] = cueWorkflowFixture();
+    $generation->update(['expected_timeline_start_seconds' => 0.5, 'expected_timeline_end_seconds' => 10]);
+    $cue = app(SubtitleGenerationCueService::class)->initializeEnglish($lesson, $generation->uuid)['cues'][0];
+
+    expect(fn () => app(SubtitleGenerationCueService::class)->correctTiming(
+        $lesson, $generation->uuid, $cue['id'], 'en', 400, 1400, 0, $admin->id
+    ))->toThrow(RuntimeException::class, 'Cue timing exceeds the available lesson audio.');
+    expect($generation->subtitleCues()->firstOrFail()->corrections()->count())->toBe(0);
+});
+
 it('serves the cue-level admin API with stable IDs and returns conflicts for stale revisions', function () {
     [$lesson, $generation, $admin] = cueWorkflowFixture();
     $base = "/api/admin/lessons/{$lesson->id}/subtitle-generations/{$generation->uuid}/cues";

@@ -158,6 +158,54 @@ it('returns transcripts chronologically and serves their shared private full-len
     $this->actingAs($student)->get('/api/admin/lessons/'.$lesson->id.'/subtitle-audio/'.$preparation->id)->assertForbidden();
 });
 
+it('serves full-length audio from the exact active generation workspace', function () {
+    Storage::fake('local');
+    config(['ai_media.temp_directory' => 'ai-audio-preparation']);
+    $lesson = subtitleWorkflowLesson();
+    $admin = subtitleWorkflowUser('admin');
+    $generation = app(\App\Services\SubtitleGenerationService::class)->start(
+        $lesson, \App\Services\SubtitleProcessingMethod::OPENAI_WHISPER1, hash('sha256', 'generation-audio-player')
+    );
+    $workspace = $generation->workspace_reference;
+    $audioPath = $workspace.'/audio.mp3';
+    Storage::disk('local')->put($audioPath, '0123456789');
+    $preparation = AiOperationUsage::query()->create([
+        'service' => 'audio_preparation', 'model' => 'ffmpeg-local', 'lesson_id' => $lesson->id,
+        'status' => 'succeeded', 'idempotency_key' => 'generation-audio-'.str()->uuid(),
+        'request_fingerprint' => hash('sha256', 'prepared-generation-audio'),
+        'result' => ['generation_uuid' => $generation->uuid, 'preparation' => [
+            'workspace' => $workspace, 'audio_path' => $audioPath,
+        ]],
+    ]);
+
+    $this->actingAs($admin)->get('/api/admin/lessons/'.$lesson->id.'/subtitle-audio/'.$preparation->id, ['Range' => 'bytes=1-3'])
+        ->assertStatus(206)->assertHeader('Content-Range', 'bytes 1-3/10')->assertHeader('Content-Length', '3');
+
+    $preparation->update(['result' => ['generation_uuid' => (string) str()->uuid(), 'preparation' => [
+        'workspace' => $workspace, 'audio_path' => $audioPath,
+    ]]]);
+    $this->actingAs($admin)->get('/api/admin/lessons/'.$lesson->id.'/subtitle-audio/'.$preparation->id)->assertNotFound();
+});
+
+it('serves private generation video previews with byte ranges and rejects a missing video', function () {
+    Storage::fake('local');
+    $lesson = subtitleWorkflowLesson();
+    $admin = subtitleWorkflowUser('admin');
+    $lesson->update(['video_path' => 'lesson-videos/cue-preview.mp4']);
+    Storage::disk('local')->put('lesson-videos/cue-preview.mp4', '0123456789');
+    $generation = app(\App\Services\SubtitleGenerationService::class)->start(
+        $lesson, \App\Services\SubtitleProcessingMethod::OPENAI_WHISPER1, hash('sha256', 'video-preview-fixture')
+    );
+    $url = '/api/admin/lessons/'.$lesson->id.'/subtitle-generations/'.$generation->uuid.'/video-preview';
+
+    $this->actingAs($admin)->get($url, ['Range' => 'bytes=2-5'])
+        ->assertStatus(206)->assertHeader('Accept-Ranges', 'bytes')->assertHeader('Content-Range', 'bytes 2-5/10')
+        ->assertHeader('Content-Length', '4');
+
+    $lesson->update(['video_path' => 'lesson-videos/missing.mp4']);
+    $this->actingAs($admin)->get($url)->assertNotFound();
+});
+
 it('records preparation failures and marks the operation failed after retries are exhausted', function () {
     $lesson = subtitleWorkflowLesson();
     $operation = AiOperationUsage::query()->create([
