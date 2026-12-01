@@ -309,7 +309,8 @@ class SubtitleGenerationFilipinoWorkflowService
             foreach ($lines as $line) if (mb_strlen($line, 'UTF-8') > (int) ($rules['max_line_chars'] ?? 42)) {
                 throw new RuntimeException('A Filipino subtitle line exceeds the configured length.');
             }
-            if (mb_strlen(trim($cue['text']), 'UTF-8') / ($duration / 1000) > (int) ($rules['max_reading_cps'] ?? 20)) {
+            $readingCps = mb_strlen(trim($cue['text']), 'UTF-8') / ($duration / 1000);
+            if ($readingCps > (int) ($rules['max_reading_cps'] ?? 50)) {
                 throw new RuntimeException('A Filipino cue exceeds the configured maximum reading speed.');
             }
             $previousEnd = $end;

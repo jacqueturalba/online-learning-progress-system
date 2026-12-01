@@ -88,6 +88,20 @@ it('segments Filipino text independently with unset timing, saves millisecond re
         ->and($operation->fresh()->result['subtitle_cue_aggregation'] ?? null)->toBeNull();
 });
 
+it('enforces the 50 character-per-second maximum when correcting Filipino cue timing', function () {
+    [$lesson, $generation, $admin, $english, $operation] = filipinoCueFixture();
+    config(['subtitle_cues.rules.max_reading_cps' => 50]);
+    $service = app(SubtitleGenerationCueService::class);
+    $cueData = $service->initializeFilipino($lesson, $generation->uuid, $operation->id)['cues'][0];
+    $cue = SubtitleGenerationCue::query()->where('uuid', $cueData['id'])->firstOrFail();
+    $cue->update(['text' => 'ABC']);
+
+    expect(fn () => $service->correctTiming($lesson, $generation->uuid, $cue->uuid, 'fil', 1000, 1050, 0, $admin->id))
+        ->toThrow(RuntimeException::class, 'This cue exceeds the maximum reading speed.');
+    $cue->update(['text' => 'AB']);
+    expect($service->correctTiming($lesson, $generation->uuid, $cue->uuid, 'fil', 1000, 1050, 0, $admin->id)['revision'])->toBe(1);
+});
+
 it('rejects stale English sources and keeps Filipino cue identity isolated to its translation operation', function () {
     [$lesson, $generation, $admin, $english, $operation] = filipinoCueFixture();
     $service = app(SubtitleGenerationCueService::class);
