@@ -73,9 +73,22 @@ class SubtitleCueSegmentationService
 
     private function text(array $words): string
     {
-        // Whisper's word tokens retain their original inter-word whitespace and punctuation.
-        $raw = implode('', array_map(fn (array $word): string => (string) ($word['text'] ?? ''), $words));
-        return trim(preg_replace('/\s+/u', ' ', $raw) ?? $raw);
+        $result = '';
+        $previous = '';
+        foreach ($words as $word) {
+            $token = trim((string) ($word['text'] ?? ''));
+            if ($token === '') continue;
+            if ($result !== '') {
+                $previousToken = trim($previous);
+                $attachesToPrevious = preg_match('/^[,.;:!?%…،؛؟)\]}»”’"]+/u', $token) === 1
+                    || preg_match('/^(?:[’\'](?:s|t|re|ve|ll|d|m)?\b|n\'t\b)/iu', $token) === 1;
+                $followsOpeningPunctuation = preg_match('/[(\[{«“‘"]$/u', $previousToken) === 1;
+                if (!$attachesToPrevious && !$followsOpeningPunctuation) $result .= ' ';
+            }
+            $result .= $token;
+            $previous = (string) ($word['text'] ?? '');
+        }
+        return trim(preg_replace('/\s+/u', ' ', $result) ?? $result);
     }
 
     private function knownStart(array $words): ?int

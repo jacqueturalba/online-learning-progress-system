@@ -170,10 +170,12 @@ class SubtitleGenerationCueService
                     $latest = $cue->corrections()->lockForUpdate()->orderByDesc('revision')->first();
                     $revision = (int) ($latest?->revision ?? 0);
                     if ($revision !== $expectedRevision) throw new SubtitleCueConflictException($revision);
+                    $lessonStart = $generation->expected_timeline_start_seconds !== null
+                        ? (int) round((float) $generation->expected_timeline_start_seconds * 1000) : 0;
                     $lessonEnd = $generation->expected_timeline_end_seconds !== null
                         ? (int) round((float) $generation->expected_timeline_end_seconds * 1000)
                         : (int) round((float) $generation->chunks()->max(DB::raw('timeline_offset_seconds + duration_seconds')) * 1000);
-                    if ($endMs > $lessonEnd) throw new RuntimeException('Cue timing exceeds the available lesson audio.');
+                    if ($startMs < $lessonStart || $endMs > $lessonEnd) throw new RuntimeException('Cue timing exceeds the available lesson audio.');
                     $rules = config('subtitle_cues.rules', []);
                     if ($endMs - $startMs < (int) ($rules['min_duration_ms'] ?? 830)
                         || $endMs - $startMs > (int) ($rules['max_duration_ms'] ?? 7000)) throw new RuntimeException('Cue duration is outside the configured limits.');
@@ -239,7 +241,9 @@ class SubtitleGenerationCueService
     {
         return $this->generations->withLockedActiveGeneration($uuid, (int) $lesson->id, ['needs_timestamp_review', 'ready_for_review'], function (SubtitleGeneration $generation): array {
             $cues = $generation->subtitleCues()->where('language', 'en')->orderBy('cue_order')->get();
-            $this->validateAll($cues->all());
+            $audioStartMs = $generation->expected_timeline_start_seconds === null ? null : (int) round((float) $generation->expected_timeline_start_seconds * 1000);
+            $audioEndMs = $generation->expected_timeline_end_seconds === null ? null : (int) round((float) $generation->expected_timeline_end_seconds * 1000);
+            $this->validateAll($cues->all(), $audioStartMs, $audioEndMs);
             $srtCues = [];
             foreach ($cues as $index => $cue) $srtCues[] = ['index' => $index + 1, 'start' => $this->formatSrt((int) $cue->start_ms),
                 'end' => $this->formatSrt((int) $cue->end_ms), 'text' => $cue->text];
