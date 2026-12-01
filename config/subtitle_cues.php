@@ -2,7 +2,7 @@
 
 return [
     'rules' => [
-        'max_duration_ms' => (int) env('SUBTITLE_CUE_MAX_DURATION_MS', 7000),
+        'max_duration_ms' => (int) env('SUBTITLE_CUE_MAX_DURATION_MS', 15000),
         'min_duration_ms' => (int) env('SUBTITLE_CUE_MIN_DURATION_MS', 50),
         'max_line_chars' => (int) env('SUBTITLE_CUE_MAX_LINE_CHARS', 42),
         'max_lines' => (int) env('SUBTITLE_CUE_MAX_LINES', 2),

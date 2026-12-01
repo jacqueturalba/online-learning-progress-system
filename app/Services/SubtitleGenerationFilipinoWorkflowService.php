@@ -301,7 +301,7 @@ class SubtitleGenerationFilipinoWorkflowService
             $lines = preg_split('/\R/u', trim($cue['text'])) ?: [];
             if ((int) $cue['index'] !== $position + 1) throw new RuntimeException('Filipino cue indexes must be contiguous and ordered.');
             if ($start < $audioStart || $end > $audioEnd) throw new RuntimeException('A Filipino cue is outside the lesson audio range.');
-            if ($duration < (int) ($rules['min_duration_ms'] ?? 50) || $duration > (int) ($rules['max_duration_ms'] ?? 7000)) {
+            if ($duration < (int) ($rules['min_duration_ms'] ?? 50) || $duration > (int) ($rules['max_duration_ms'] ?? 15000)) {
                 throw new RuntimeException('A Filipino cue duration is outside the configured limits.');
             }
             if ($previousEnd !== null && $start < $previousEnd) throw new RuntimeException('Filipino cues overlap or are out of order.');
