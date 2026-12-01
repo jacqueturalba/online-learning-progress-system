@@ -179,7 +179,8 @@ class SubtitleGenerationCueService
                     $rules = config('subtitle_cues.rules', []);
                     if ($endMs - $startMs < (int) ($rules['min_duration_ms'] ?? 50)
                         || $endMs - $startMs > (int) ($rules['max_duration_ms'] ?? 7000)) throw new RuntimeException('Cue duration is outside the configured limits.');
-                    if (mb_strlen(trim($cue->text), 'UTF-8') / (($endMs - $startMs) / 1000) > (int) ($rules['max_reading_cps'] ?? 20)) throw new RuntimeException('This cue exceeds the maximum reading speed.');
+                    $readingCps = mb_strlen(trim($cue->text), 'UTF-8') / (($endMs - $startMs) / 1000);
+                    if ($readingCps > (int) ($rules['max_reading_cps'] ?? 50)) throw new RuntimeException('This cue exceeds the maximum reading speed.');
                     if (count(preg_split('/\R/u', trim($cue->text)) ?: []) > (int) ($rules['max_lines'] ?? 2)) throw new RuntimeException('A cue contains too many subtitle lines.');
                     $neighbors = $generation->subtitleCues()->where('language', $language)->where('cue_set_uuid', $cue->cue_set_uuid)
                         ->where('id', '!=', $cue->id)->orderBy('cue_order')->get(['cue_order', 'start_ms', 'end_ms']);
@@ -276,7 +277,8 @@ class SubtitleGenerationCueService
             if ($previousEnd !== null && $cue->start_ms < $previousEnd) throw new RuntimeException("Cue {$cue->cue_order} overlaps the preceding cue.");
             if (count(preg_split('/\R/u', trim($cue->text)) ?: []) > (int) ($rules['max_lines'] ?? 2)) throw new RuntimeException("Cue {$cue->cue_order} exceeds the configured line limit.");
             foreach (preg_split('/\R/u', trim($cue->text)) ?: [] as $line) if (mb_strlen($line, 'UTF-8') > (int) ($rules['max_line_chars'] ?? 42)) throw new RuntimeException("Cue {$cue->cue_order} exceeds the configured subtitle line length.");
-            if (mb_strlen(trim($cue->text), 'UTF-8') / ($duration / 1000) > (int) ($rules['max_reading_cps'] ?? 20)) throw new RuntimeException("Cue {$cue->cue_order} exceeds the configured maximum reading speed.");
+            $readingCps = mb_strlen(trim($cue->text), 'UTF-8') / ($duration / 1000);
+            if ($readingCps > (int) ($rules['max_reading_cps'] ?? 50)) throw new RuntimeException("Cue {$cue->cue_order} exceeds the configured maximum reading speed.");
             $previousEnd = $cue->end_ms;
         }
     }
@@ -296,8 +298,8 @@ class SubtitleGenerationCueService
         $duration = is_int($start) && is_int($end) ? $end - $start : null;
         $lineCount = count(preg_split('/\R/u', trim($cue->text)) ?: []);
         $rules = config('subtitle_cues.rules', []);
-        $readable = $duration !== null && $duration > 0
-            && mb_strlen(trim($cue->text), 'UTF-8') / ($duration / 1000) <= (int) ($rules['max_reading_cps'] ?? 20);
+        $readingCps = $duration !== null && $duration > 0 ? mb_strlen(trim($cue->text), 'UTF-8') / ($duration / 1000) : null;
+        $readable = $readingCps !== null && $readingCps <= (int) ($rules['max_reading_cps'] ?? 50);
         $valid = $start !== null && $end !== null && $start >= 0 && $duration !== null
             && $duration >= (int) ($rules['min_duration_ms'] ?? 50)
             && $duration <= (int) ($rules['max_duration_ms'] ?? 7000)
@@ -323,6 +325,7 @@ class SubtitleGenerationCueService
                 'within_duration_limits' => $duration !== null && $duration >= (int) ($rules['min_duration_ms'] ?? 50)
                     && $duration <= (int) ($rules['max_duration_ms'] ?? 7000),
                 'within_two_lines' => $lineCount <= (int) ($rules['max_lines'] ?? 2), 'reading_speed_acceptable' => $readable,
+                'reading_speed_cps' => $readingCps, 'maximum_reading_cps' => (int) ($rules['max_reading_cps'] ?? 50),
                 'warnings' => $valid ? [] : ['Cue timing or readability requires review.']]];
     }
 

@@ -28,9 +28,10 @@ const isDirty = computed(() => !!selected.value && (parsedStart.value !== select
 const cueDuration = computed(() => parsedStart.value !== null && parsedEnd.value !== null ? parsedEnd.value - parsedStart.value : null);
 const validation = computed(() => {
   const result: Array<{ label: string; state: 'ok' | 'warning' | 'error' }> = [];
-  const rules = cueApi.value?.validation_rules || { min_duration_ms: 50, max_duration_ms: 7000, max_line_chars: 42, max_lines: 2, max_reading_cps: 20 };
+  const rules = cueApi.value?.validation_rules || { min_duration_ms: 50, max_duration_ms: 7000, max_line_chars: 42, max_lines: 2, max_reading_cps: 50 };
   const minDuration = Number(rules.min_duration_ms ?? 50), maxDuration = Number(rules.max_duration_ms ?? 7000);
-  const maxLines = Number(rules.max_lines ?? 2), maxLineChars = Number(rules.max_line_chars ?? 42), maxReadingCps = Number(rules.max_reading_cps ?? 20);
+  const maxLines = Number(rules.max_lines ?? 2), maxLineChars = Number(rules.max_line_chars ?? 42);
+  const maxReadingCps = Number(rules.max_reading_cps ?? 50);
   result.push({ label: 'Valid start and end values', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= 0 && parsedEnd.value > parsedStart.value ? 'ok' : 'error' });
   result.push({ label: 'Within available audio', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= timelineStartMs.value && parsedEnd.value <= timelineStartMs.value + durationMs.value ? 'ok' : 'error' });
   const durationLabel = cueDuration.value === null ? 'Duration unavailable' : `Duration ${(cueDuration.value / 1000).toFixed(3)}s (allowed ${(minDuration / 1000).toFixed(3)}–${(maxDuration / 1000).toFixed(3)}s)`;
@@ -42,7 +43,7 @@ const validation = computed(() => {
     const prior = cues.value[selectedIndex.value - 1], next = cues.value[selectedIndex.value + 1];
     result.push({ label: 'No neighboring cue overlaps', state: (!prior || prior.end_ms === null || parsedStart.value >= prior.end_ms) && (!next || next.start_ms === null || parsedEnd.value <= next.start_ms) ? 'ok' : 'error' });
     const cps = Array.from(selected.value.text.trim()).length / Math.max(0.001, (parsedEnd.value - parsedStart.value) / 1000);
-    result.push({ label: `Reading speed at most ${maxReadingCps} characters/second`, state: cps <= maxReadingCps ? 'ok' : 'error' });
+    result.push({ label: `Reading speed at most ${maxReadingCps} ${maxReadingCps === 1 ? 'character' : 'characters'}/second`, state: cps <= maxReadingCps ? 'ok' : 'error' });
   }
   return result;
 });

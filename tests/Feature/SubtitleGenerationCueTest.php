@@ -138,6 +138,28 @@ it('accepts the configured 50 millisecond cue minimum and rejects shorter timing
     expect($saved['end_ms'] - $saved['start_ms'])->toBe(50)->and($saved['revision'])->toBe(1);
 });
 
+it('enforces and reports a 50 character-per-second maximum reading speed without a minimum', function () {
+    expect(config('subtitle_cues.rules.max_reading_cps'))->toBe(50)
+        ->and(config('subtitle_cues.rules'))->not->toHaveKey('min_reading_cps');
+    [$lesson, $generation, $admin] = cueWorkflowFixture();
+    config(['subtitle_cues.rules.max_reading_cps' => 50]);
+    $cue = app(SubtitleGenerationCueService::class)->initializeEnglish($lesson, $generation->uuid)['cues'][0];
+    $record = $generation->subtitleCues()->where('uuid', $cue['id'])->firstOrFail();
+    $record->update(['text' => 'ABC']);
+    $service = app(SubtitleGenerationCueService::class);
+
+    expect(fn () => $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 1050, 0, $admin->id))
+        ->toThrow(RuntimeException::class, 'This cue exceeds the maximum reading speed.');
+    $record->update(['text' => 'AB']);
+    $saved = $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 1050, 0, $admin->id);
+    $base = "/api/admin/lessons/{$lesson->id}/subtitle-generations/{$generation->uuid}/cues";
+
+    expect($saved['revision'])->toBe(1);
+    $this->actingAs($admin)->getJson($base.'?language=en')->assertOk()
+        ->assertJsonPath('validation_rules.max_reading_cps', 50)
+        ->assertJsonMissingPath('validation_rules.min_reading_cps');
+});
+
 it('serves the cue-level admin API with stable IDs and returns conflicts for stale revisions', function () {
     [$lesson, $generation, $admin] = cueWorkflowFixture();
     $base = "/api/admin/lessons/{$lesson->id}/subtitle-generations/{$generation->uuid}/cues";

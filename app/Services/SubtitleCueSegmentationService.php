@@ -8,7 +8,7 @@ class SubtitleCueSegmentationService
     public function segment(array $words, array $rules = []): array
     {
         $rules = array_merge(['max_duration_ms' => 7000, 'min_duration_ms' => 50, 'max_line_chars' => 42,
-            'max_lines' => 2, 'max_reading_cps' => 20, 'pause_ms' => 650], $rules);
+            'max_lines' => 2, 'max_reading_cps' => 50, 'pause_ms' => 650], $rules);
         $cues = [];
         $current = [];
         foreach ($words as $word) {
@@ -54,6 +54,7 @@ class SubtitleCueSegmentationService
         $end = $this->knownEnd($words);
         $allTimed = count(array_filter($words, fn (array $word): bool => is_int($word['start_ms'] ?? null) && is_int($word['end_ms'] ?? null))) === count($words);
         $duration = $start !== null && $end !== null ? $end - $start : null;
+        $readingCps = $duration !== null && $duration > 0 ? mb_strlen(trim($this->text($words)), 'UTF-8') / ($duration / 1000) : null;
         $text = implode("\n", $this->wrap($this->text($words), $rules['max_line_chars']));
         $source = [];
         foreach ($words as $word) {
@@ -63,7 +64,8 @@ class SubtitleCueSegmentationService
             $source[$chunkId]['source_start_word_index'] = min($source[$chunkId]['source_start_word_index'], (int) $word['source_word_index']);
             $source[$chunkId]['source_end_word_index'] = max($source[$chunkId]['source_end_word_index'], (int) $word['source_word_index']);
         }
-        $status = !$allTimed || $duration === null || $duration < $rules['min_duration_ms'] || $duration > $rules['max_duration_ms'] ? 'needs_review' : 'valid';
+        $status = !$allTimed || $duration === null || $duration < $rules['min_duration_ms'] || $duration > $rules['max_duration_ms']
+            || $readingCps === null || $readingCps > $rules['max_reading_cps'] ? 'needs_review' : 'valid';
         return ['text' => $text, 'original_start_ms' => $allTimed ? $start : null, 'original_end_ms' => $allTimed ? $end : null,
             'start_ms' => $allTimed ? $start : null, 'end_ms' => $allTimed ? $end : null,
             'timing_status' => $status, 'sources' => array_values($source),
