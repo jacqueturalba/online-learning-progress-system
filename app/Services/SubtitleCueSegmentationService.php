@@ -7,7 +7,7 @@ class SubtitleCueSegmentationService
 {
     public function segment(array $words, array $rules = []): array
     {
-        $rules = array_merge(['max_duration_ms' => 7000, 'min_duration_ms' => 830, 'max_line_chars' => 42,
+        $rules = array_merge(['max_duration_ms' => 7000, 'min_duration_ms' => 50, 'max_line_chars' => 42,
             'max_lines' => 2, 'max_reading_cps' => 20, 'pause_ms' => 650], $rules);
         $cues = [];
         $current = [];
