@@ -125,6 +125,19 @@ it('rejects cue corrections before the prepared audio timeline start', function 
     expect($generation->subtitleCues()->firstOrFail()->corrections()->count())->toBe(0);
 });
 
+it('accepts the configured 50 millisecond cue minimum and rejects shorter timing', function () {
+    [$lesson, $generation, $admin] = cueWorkflowFixture();
+    config(['subtitle_cues.rules.min_duration_ms' => 50, 'subtitle_cues.rules.max_reading_cps' => 1000]);
+    $cue = app(SubtitleGenerationCueService::class)->initializeEnglish($lesson, $generation->uuid)['cues'][0];
+    $service = app(SubtitleGenerationCueService::class);
+
+    expect(fn () => $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 1049, 0, $admin->id))
+        ->toThrow(RuntimeException::class, 'Cue duration is outside the configured limits.');
+    $saved = $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 1050, 0, $admin->id);
+
+    expect($saved['end_ms'] - $saved['start_ms'])->toBe(50)->and($saved['revision'])->toBe(1);
+});
+
 it('serves the cue-level admin API with stable IDs and returns conflicts for stale revisions', function () {
     [$lesson, $generation, $admin] = cueWorkflowFixture();
     $base = "/api/admin/lessons/{$lesson->id}/subtitle-generations/{$generation->uuid}/cues";

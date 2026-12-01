@@ -28,8 +28,8 @@ const isDirty = computed(() => !!selected.value && (parsedStart.value !== select
 const cueDuration = computed(() => parsedStart.value !== null && parsedEnd.value !== null ? parsedEnd.value - parsedStart.value : null);
 const validation = computed(() => {
   const result: Array<{ label: string; state: 'ok' | 'warning' | 'error' }> = [];
-  const rules = cueApi.value?.validation_rules || { min_duration_ms: 830, max_duration_ms: 7000, max_line_chars: 42, max_lines: 2, max_reading_cps: 20 };
-  const minDuration = Number(rules.min_duration_ms ?? 830), maxDuration = Number(rules.max_duration_ms ?? 7000);
+  const rules = cueApi.value?.validation_rules || { min_duration_ms: 50, max_duration_ms: 7000, max_line_chars: 42, max_lines: 2, max_reading_cps: 20 };
+  const minDuration = Number(rules.min_duration_ms ?? 50), maxDuration = Number(rules.max_duration_ms ?? 7000);
   const maxLines = Number(rules.max_lines ?? 2), maxLineChars = Number(rules.max_line_chars ?? 42), maxReadingCps = Number(rules.max_reading_cps ?? 20);
   result.push({ label: 'Valid start and end values', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= 0 && parsedEnd.value > parsedStart.value ? 'ok' : 'error' });
   result.push({ label: 'Within available audio', state: parsedStart.value !== null && parsedEnd.value !== null && parsedStart.value >= timelineStartMs.value && parsedEnd.value <= timelineStartMs.value + durationMs.value ? 'ok' : 'error' });
