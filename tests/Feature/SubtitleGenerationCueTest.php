@@ -138,6 +138,21 @@ it('accepts the configured 50 millisecond cue minimum and rejects shorter timing
     expect($saved['end_ms'] - $saved['start_ms'])->toBe(50)->and($saved['revision'])->toBe(1);
 });
 
+it('accepts a 15 second cue and rejects durations above the configured maximum', function () {
+    expect(config('subtitle_cues.rules.min_duration_ms'))->toBe(50)
+        ->and(config('subtitle_cues.rules.max_duration_ms'))->toBe(15000);
+    [$lesson, $generation, $admin] = cueWorkflowFixture();
+    $generation->update(['expected_timeline_end_seconds' => 20]);
+    $cue = app(SubtitleGenerationCueService::class)->initializeEnglish($lesson, $generation->uuid)['cues'][0];
+    $service = app(SubtitleGenerationCueService::class);
+
+    expect(fn () => $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 16001, 0, $admin->id))
+        ->toThrow(RuntimeException::class, 'Cue duration is outside the configured limits.');
+    $saved = $service->correctTiming($lesson, $generation->uuid, $cue['id'], 'en', 1000, 16000, 0, $admin->id);
+
+    expect($saved['end_ms'] - $saved['start_ms'])->toBe(15000)->and($saved['revision'])->toBe(1);
+});
+
 it('enforces and reports a 50 character-per-second maximum reading speed without a minimum', function () {
     expect(config('subtitle_cues.rules.max_reading_cps'))->toBe(50)
         ->and(config('subtitle_cues.rules'))->not->toHaveKey('min_reading_cps');
@@ -166,6 +181,8 @@ it('serves the cue-level admin API with stable IDs and returns conflicts for sta
     $this->getJson($base)->assertUnauthorized();
     $this->actingAs($admin)->postJson($base.'/initialize')->assertCreated()->assertJsonPath('language', 'en');
     $response = $this->getJson($base.'?language=en')->assertOk()->assertJsonPath('progress.total', 1);
+    $response->assertJsonPath('validation_rules.min_duration_ms', 50)
+        ->assertJsonPath('validation_rules.max_duration_ms', 15000);
     $cueId = $response->json('cues.0.id');
     expect($cueId)->toMatch('/^[0-9a-f-]{36}$/i');
     $this->getJson($base.'/'.$cueId)->assertOk()->assertJsonPath('cue.id', $cueId);
