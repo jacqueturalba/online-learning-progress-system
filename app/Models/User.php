@@ -38,6 +38,10 @@ class User extends Authenticatable
             if ($user->isDirty('pseudocode')) {
                 throw new LogicException('A student pseudocode is permanent and cannot be changed.');
             }
+            if ($user->isDirty('password') || $user->isDirty('role')
+                || ($user->isDirty('is_active') && ! $user->is_active)) {
+                $user->setRememberToken(Str::random(60));
+            }
         });
     }
 }

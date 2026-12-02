@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Auth;
 
 uses(RefreshDatabase::class);
 
@@ -156,6 +157,42 @@ it('allows a student to change their own password with the current password and 
     expect($response->getContent())->not->toContain('OriginalPass123!')
         ->and($response->getContent())->not->toContain('NewSecurePass789!')
         ->and($response->getContent())->not->toContain($student->fresh()->password);
+});
+
+it('issues persistent remember cookies for admins and students and revokes them on logout', function () {
+    foreach (['admin', 'student'] as $role) {
+        $user = passwordTestUser('persistent-'.$role.'@example.test', $role);
+        $response = $this->postJson('/login', ['email' => $user->email, 'password' => 'OriginalPass123!', 'remember' => true])->assertOk();
+        expect($user->fresh()->getRememberToken())->toBeString()->toHaveLength(60);
+        $cookie = $response->getCookie(Auth::guard('web')->getRecallerName());
+        expect($cookie)->not->toBeNull()
+            ->and($cookie->getExpiresTime())->toBeGreaterThan(now()->addDays(29)->timestamp)
+            ->and(config('auth.remember_minutes'))->toBe(30 * 24 * 60);
+        $this->getJson('/api/me')->assertOk()->assertJsonPath('user.role', $role);
+        $token = $user->fresh()->getRememberToken();
+
+        $this->postJson('/logout')->assertOk();
+        expect($user->fresh()->getRememberToken())->not->toBe($token);
+        $this->getJson('/api/me')->assertUnauthorized();
+    }
+});
+
+it('rotates remember tokens after password changes and student deactivation', function () {
+    $student = passwordTestUser('persistent-revocation@example.test');
+    $student->forceFill(['remember_token' => str_repeat('a', 60)])->save();
+    $beforePasswordChange = $student->fresh()->getRememberToken();
+
+    $this->actingAs($student)->putJson('/api/profile/password', [
+        'current_password' => 'OriginalPass123!',
+        'password' => 'NewSecurePass789!',
+        'password_confirmation' => 'NewSecurePass789!',
+    ])->assertOk();
+    $afterPasswordChange = $student->fresh()->getRememberToken();
+    expect($afterPasswordChange)->not->toBe($beforePasswordChange);
+
+    $admin = passwordTestUser('persistent-revocation-admin@example.test', 'admin');
+    $this->actingAs($admin)->patchJson('/api/admin/students/'.$student->id.'/archive', ['is_active' => false])->assertOk();
+    expect($student->fresh()->getRememberToken())->not->toBe($afterPasswordChange);
 });
 
 it('rejects incorrect current passwords, confirmation mismatches, and reused passwords', function () {

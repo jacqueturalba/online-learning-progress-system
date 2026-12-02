@@ -15,7 +15,7 @@ class AuthController extends Controller
     {
         $data = $request->validate(['name' => ['required', 'string', 'max:120'], 'email' => ['required', 'email', 'max:255', 'unique:users'], 'password' => ['required', 'confirmed', PasswordRule::defaults()], 'country'=>['required','string','max:100'], 'address'=>['required','string','max:500'], 'phone_country_code'=>['required','regex:/^\+[1-9][0-9]{0,3}$/'], 'phone_number'=>['required','regex:/^[0-9 ()-]{4,24}$/'], 'who_invited'=>['required','string','max:191']]);
         $user = User::create([...$data, 'role' => 'student']);
-        Auth::login($user);
+        Auth::login($user, true);
         $request->session()->regenerate();
         return response()->json(['user' => $user->only('id', 'name', 'email', 'role')], 201);
     }
