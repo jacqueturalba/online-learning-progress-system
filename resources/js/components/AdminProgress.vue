@@ -10,12 +10,12 @@ const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-toke
 const rows = ref<ProgressStudent[]>([]), categories = ref<Category[]>([]), lessons = ref<LessonOption[]>([]), paceGroups = ref<{ value: string; label: string; weekly_target: number }[]>([]);
 const batches = ref<{ id: number; name: string; deleted_at: string | null }[]>([]);
 const search = ref(''), categoryId = ref(''), lessonId = ref(''), paceGroup = ref(''), batchId = ref(''), dateFrom = ref(''), dateTo = ref('');
-const page = ref(1), lastPage = ref(1), total = ref(0), loading = ref(false), error = ref('');
+const page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25), loading = ref(false), error = ref('');
 const selected = ref<number | null>(null), historyLoading = ref(false), historyError = ref(''), history = ref<HistoryCategory[]>([]);
 async function load() {
   loading.value = true; error.value = '';
   try {
-    const query = new URLSearchParams({ page: String(page.value) });
+    const query = new URLSearchParams({ page: String(page.value), per_page: String(perPage.value) });
     if (search.value.trim()) query.set('student', search.value.trim());
     if (categoryId.value) query.set('category_id', categoryId.value);
     if (lessonId.value) query.set('lesson_id', lessonId.value);
@@ -26,7 +26,7 @@ async function load() {
     const response = await fetch(`/api/admin/progress?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.message || Object.values(data.errors || {}).flat()[0] as string || 'Progress could not be loaded.');
-    rows.value = data.students.data; page.value = data.students.current_page; lastPage.value = data.students.last_page; total.value = data.students.total;
+    rows.value = data.students.data; page.value = data.students.current_page; lastPage.value = data.students.last_page; total.value = data.students.total; perPage.value = data.students.per_page || perPage.value;
     categories.value = data.filters.categories; lessons.value = data.filters.lessons; paceGroups.value = data.filters.pace_groups; batches.value = data.filters.batches || [];
   } catch (caught) { error.value = (caught as Error).message; }
   finally { loading.value = false; }
@@ -84,7 +84,7 @@ onMounted(() => { void load(); });
           </template></tbody>
         </table>
       </div>
-      <div v-if="lastPage > 1" class="lesson-pagination"><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
+      <div class="lesson-pagination"><span>{{ total }} students · {{ total ? (page-1)*perPage+1 : 0 }}–{{ Math.min(page*perPage,total) }} shown</span><label>Rows <select v-model.number="perPage" @change="page=1;load()"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option><option :value="500">500</option></select></label><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
     </div>
   </section>
 </template>

@@ -16,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 
 class AdminReportController extends Controller
 {
-    private const REPORTS = ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'transfers', 'meeting_attendance'];
+    private const REPORTS = ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'transfers', 'meeting_attendance', 'members'];
 
     public function __invoke(Request $request)
     {
@@ -29,6 +29,7 @@ class AdminReportController extends Controller
             'date_from' => ['nullable', 'date_format:Y-m-d'],
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', \Illuminate\Validation\Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx'],
             'status' => ['nullable', 'in:all,matched,unmatched'],
         ]);
@@ -75,6 +76,17 @@ class AdminReportController extends Controller
             ]);
         }
 
+        if ($filters['report'] === 'members') {
+            $members = DB::table('users')->where('role', 'member')->orderBy('name')->orderBy('id')
+                ->select(['id', 'name', 'email', 'serial_no', 'created_at'])
+                ->selectSub(DB::table('users as students')->selectRaw('COUNT(*)')->whereColumn('students.referred_by_member_id', 'users.id')->where('students.role', 'student'), 'invited_students');
+            if (($filters['format'] ?? null) === 'xlsx') return app(ReportXlsxExporter::class)->download('members.xlsx', 'Members', [
+                ['key' => 'name', 'label' => 'Member'], ['key' => 'email', 'label' => 'Email'], ['key' => 'serial_no', 'label' => 'Member serial'],
+                ['key' => 'invited_students', 'label' => 'Invited students', 'type' => 'number'], ['key' => 'created_at', 'label' => 'Created', 'type' => 'date'],
+            ], $members->get());
+            return response()->json(['report' => 'members', 'rows' => $members->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(), 'filters' => ['categories' => [], 'batches' => [], 'lessons' => [], 'meetings' => [], 'pace_groups' => []]]);
+        }
+
         $query = match ($filters['report']) {
             'lesson_completion' => $this->lessonCompletion($filters),
             'student_completion' => $this->studentCompletion($filters),
@@ -89,7 +101,7 @@ class AdminReportController extends Controller
 
         return response()->json([
             'report' => $filters['report'],
-            'rows' => $query->paginate(25)->withQueryString(),
+            'rows' => $query->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(),
             'transfer_summary' => null,
             'filters' => $this->filterOptions($filters),
         ]);

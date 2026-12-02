@@ -21,7 +21,7 @@ const processingMethodLabel = (method: string) => ({
 } as Record<string, string>)[method] || method;
 const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content || '';
 const lessons = ref<Lesson[]>([]), categories = ref<Category[]>([]), total = ref(0), loading = ref(false), saving = ref(false), uploading = ref(false), uploadPercent = ref<number | null>(null), error = ref(''), notice = ref('');
-const search = ref(''), categoryId = ref(''), status = ref('all'), page = ref(1), lastPage = ref(1), editing = ref<number | null>(null);
+const search = ref(''), categoryId = ref(''), status = ref('all'), page = ref(1), lastPage = ref(1), perPage = ref(25), editing = ref<number | null>(null);
 const uploadInputKey = ref(0);
 const subtitleLessonId = ref(''), subtitleVersions = ref<SubtitleVersion[]>([]), subtitleFiles = reactive<Record<number, File | null>>({});
 const subtitleLesson = ref<Lesson | null>(null), subtitleWorkflow = ref<SubtitleWorkflow | null>(null), workflowBusy = ref(false), workflowError = ref('');
@@ -118,11 +118,11 @@ function chooseVideo(event: Event) {
 async function load() {
   loading.value = true; error.value = '';
   try {
-    const query = new URLSearchParams({ page: String(page.value), status: status.value });
+    const query = new URLSearchParams({ page: String(page.value), per_page: String(perPage.value), status: status.value });
     if (search.value.trim()) query.set('search', search.value.trim());
     if (categoryId.value) query.set('category_id', categoryId.value);
     const result = await request(`/api/admin/lessons?${query}`);
-    lessons.value = result.lessons.data; total.value = result.lessons.total; lastPage.value = result.lessons.last_page; page.value = result.lessons.current_page;
+    lessons.value = result.lessons.data; total.value = result.lessons.total; lastPage.value = result.lessons.last_page; page.value = result.lessons.current_page; perPage.value = result.lessons.per_page || perPage.value;
     categories.value = result.categories;
     if (!form.category_id) form.category_id = categories.value.find(category => !category.deleted_at)?.id.toString() || '';
   } catch (caught) { error.value = (caught as Error).message; }
@@ -859,7 +859,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
       <div class="lesson-filters"><label>Search lessons<input v-model="search" type="search" placeholder="Search by title" @input="searchChanged"></label><label>Category<select v-model="categoryId" @change="onFilter"><option value="">All categories</option><option v-for="category in categories" :key="category.id" :value="String(category.id)">{{ category.name }}{{ category.deleted_at ? ' (Archived)' : '' }}</option></select></label><label>Status<select v-model="status" @change="onFilter"><option value="all">All lessons</option><option value="published">Published</option><option value="draft">Draft</option><option value="archived">Archived</option></select></label></div>
       <div v-if="loading" class="category-empty-state">Loading lessons…</div><div v-else-if="!lessons.length" class="category-empty-state">No lessons match these filters.</div>
       <div v-else class="managed-lesson-list"><article v-for="lesson in lessons" :key="lesson.id" class="managed-lesson-card" :class="{ 'is-archived': !!lesson.deleted_at }"><img v-if="lesson.thumbnail_url" class="admin-lesson-thumb" :src="lesson.thumbnail_url" :alt="`${lesson.title} thumbnail`"><div v-else class="admin-lesson-thumb fallback">▶</div><div class="managed-lesson-copy"><div class="managed-lesson-heading"><h3>{{ lesson.title }}</h3><span class="category-state" :class="lesson.deleted_at ? 'archived' : lesson.is_published ? 'available' : 'unavailable'">{{ lesson.deleted_at ? 'Archived' : lesson.is_published ? 'Published' : 'Draft' }}</span></div><p>{{ lesson.category?.name || 'Archived category' }} <span>·</span> Order {{ lesson.sort_order }} <span>·</span> {{ lesson.duration_seconds ? `${Math.floor(lesson.duration_seconds / 60)}:${String(lesson.duration_seconds % 60).padStart(2, '0')}` : 'Duration not set' }} <span>·</span> {{ lesson.progress_count }} progress records</p></div><div class="managed-lesson-actions"><template v-if="!lesson.deleted_at"><button v-if="status === 'all'" class="category-action" :aria-label="`Move ${lesson.title} up`" @click="move(lesson, 'up')">↑</button><button v-if="status === 'all'" class="category-action" :aria-label="`Move ${lesson.title} down`" @click="move(lesson, 'down')">↓</button><button class="category-action" :aria-label="`Edit ${lesson.title}`" @click="edit(lesson)">Edit</button><button class="category-action" :aria-label="`Manage subtitles for ${lesson.title}`" @click="openSubtitleWorkspace(lesson)">Subtitles</button><button class="category-action archive" :aria-label="`Archive ${lesson.title}`" @click="archive(lesson)">Archive</button></template><button v-else class="category-action restore" :aria-label="`Restore ${lesson.title}`" @click="restore(lesson)">Restore</button></div></article></div>
-      <div v-if="lastPage > 1" class="lesson-pagination"><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
+      <div class="lesson-pagination"><span>{{ total }} lessons · {{ total ? (page-1)*perPage+1 : 0 }}–{{ Math.min(page*perPage,total) }} shown</span><label>Rows <select v-model.number="perPage" @change="page=1;load()"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option><option :value="500">500</option></select></label><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
     </section>
   </div>
 </template>

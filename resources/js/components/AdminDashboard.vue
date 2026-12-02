@@ -7,12 +7,12 @@ type DashboardData = {
   total_lessons: number;
   completed_lessons: number;
   transfer_eligible_students: number;
-  students_by_category: { data: { id: number; name: string; is_active: boolean; is_archived: boolean; students_count: number }[]; current_page: number; last_page: number; total: number };
+  students_by_category: { data: { id: number; name: string; is_active: boolean; is_archived: boolean; students_count: number }[]; current_page: number; last_page: number; total: number; per_page:number };
   recent_activity: { student_name: string; lesson_title: string; category_name: string | null; last_watched_at: string; is_completed: boolean }[];
 };
 
 defineProps<{ dashboard: DashboardData | null; loading: boolean; error: string }>();
-const emit = defineEmits<{ categoryPageChange: [page: number] }>();
+const emit = defineEmits<{ categoryPageChange: [page: number, perPage:number] }>();
 
 const links = [
   { label: 'Students', href: '/admin/students', icon: UsersRound },
@@ -71,7 +71,7 @@ function formatActivityDate(date: string) {
           </div>
         </div>
         <p v-else class="dashboard-empty">No learning categories have been created.</p>
-        <div v-if="dashboard.students_by_category.last_page > 1" class="lesson-pagination"><button class="secondary-button" :disabled="dashboard.students_by_category.current_page <= 1 || loading" @click="emit('categoryPageChange', dashboard.students_by_category.current_page - 1)">Previous</button><span>Page {{ dashboard.students_by_category.current_page }} of {{ dashboard.students_by_category.last_page }} · {{ dashboard.students_by_category.total }} categories</span><button class="secondary-button" :disabled="dashboard.students_by_category.current_page >= dashboard.students_by_category.last_page || loading" @click="emit('categoryPageChange', dashboard.students_by_category.current_page + 1)">Next</button></div>
+        <div class="lesson-pagination"><span>{{ dashboard.students_by_category.total }} categories</span><label>Rows <select :value="dashboard.students_by_category.per_page" @change="emit('categoryPageChange',1,Number(($event.target as HTMLSelectElement).value))"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option><option :value="500">500</option></select></label><button class="secondary-button" :disabled="dashboard.students_by_category.current_page <= 1 || loading" @click="emit('categoryPageChange', dashboard.students_by_category.current_page - 1,dashboard.students_by_category.per_page)">Previous</button><span>Page {{ dashboard.students_by_category.current_page }} of {{ dashboard.students_by_category.last_page }}</span><button class="secondary-button" :disabled="dashboard.students_by_category.current_page >= dashboard.students_by_category.last_page || loading" @click="emit('categoryPageChange', dashboard.students_by_category.current_page + 1,dashboard.students_by_category.per_page)">Next</button></div>
         <p class="dashboard-footnote">Students with recorded learning activity in each category.</p>
       </section>
 

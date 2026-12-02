@@ -134,6 +134,63 @@ class LearningController extends Controller
         abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id), 404);
         abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
 
+        return $this->streamLessonVideo($request, $lesson, $this->playbackCacheKey($playbackToken));
+    }
+
+    public function memberStudentView(Request $request)
+    {
+        abort_unless($request->user()->role === 'member', 403);
+        $data = $this->index($request)->getData(true);
+        foreach ($data['categories'] as &$category) {
+            foreach ($category['lessons'] as &$lesson) {
+                $lesson['progress'] = null;
+                $lesson['realization_submitted'] = false;
+                $lesson['realization_questions'] = null;
+                $lesson['realization_text'] = null;
+            }
+            unset($lesson);
+        }
+        unset($category);
+        $data['milestone'] = null;
+        $data['enrollment'] = ['eligible' => false, 'requirement_enabled' => false, 'category_name' => null, 'lesson_number' => 0, 'status' => 'not_started', 'revision_reason' => null];
+        return response()->json($data, 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function startMemberPreview(Request $request, Lesson $lesson)
+    {
+        abort_unless($request->user()->role === 'member', 403);
+        abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed(), 404);
+        abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id), 404);
+        abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
+        $token = Str::random(64);
+        $expiresAt = now()->addMinutes($this->playbackSessionMinutes());
+        $cacheKey = 'member-preview:'.$request->user()->id.':'.$token;
+        $sessionHash = hash_hmac('sha256', $request->session()->token(), config('app.key'));
+        Cache::put($cacheKey, ['member_id' => $request->user()->id, 'lesson_id' => $lesson->id, 'session_hash' => $sessionHash, 'expires_at' => $expiresAt->timestamp], $expiresAt);
+        return response()->json(['video_url' => url('/api/member/lessons/'.$lesson->id.'/video?preview='.$token), 'expires_in_seconds' => $expiresAt->diffInSeconds(now())], 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function memberPreviewVideo(Request $request, Lesson $lesson)
+    {
+        abort_unless($request->user()->role === 'member', 403);
+        $token = (string) $request->query('preview');
+        abort_unless(preg_match('/^[A-Za-z0-9]{64}$/', $token), 403);
+        $cacheKey = 'member-preview:'.$request->user()->id.':'.$token;
+        $session = Cache::get($cacheKey);
+        abort_unless(is_array($session) && ($session['expires_at'] ?? 0) > now()->timestamp
+            && (int) ($session['lesson_id'] ?? 0) === $lesson->id
+            && (int) ($session['member_id'] ?? 0) === $request->user()->id
+            && hash_equals((string) ($session['session_hash'] ?? ''), hash_hmac('sha256', $request->session()->token(), config('app.key'))), 403);
+        $this->assertOfficialPlayerRequest($request);
+        abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
+            && StudentLessonAccess::allows($request->user()->id, $lesson->id), 404);
+        abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
+        return $this->streamLessonVideo($request, $lesson, $cacheKey);
+    }
+
+    private function streamLessonVideo(Request $request, Lesson $lesson, string $sessionCacheKey)
+    {
+
         $path = Storage::disk('local')->path($lesson->video_path);
         $size = filesize($path);
         $start = 0;
@@ -168,7 +225,6 @@ class LearningController extends Controller
         $length = $end - $start + 1;
         $headers['Content-Length'] = (string) $length;
 
-        $sessionCacheKey = $this->playbackCacheKey($playbackToken);
         return response()->stream(function () use ($path, $start, $length, $sessionCacheKey): void {
             $file = fopen($path, 'rb');
             if ($file === false) return;

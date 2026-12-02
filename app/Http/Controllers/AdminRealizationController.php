@@ -6,6 +6,7 @@ use App\Models\Category;
 use App\Models\Lesson;
 use App\Models\StudentRealization;
 use App\Models\ZoomBatch;
+use App\Models\User;
 use App\Support\HistoricalBatchScope;
 use App\Services\ReportXlsxExporter;
 use Carbon\Carbon;
@@ -26,6 +27,7 @@ class AdminRealizationController extends Controller
             'date_from' => ['nullable', 'date_format:Y-m-d'],
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', \Illuminate\Validation\Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx'],
         ]);
 
@@ -38,6 +40,7 @@ class AdminRealizationController extends Controller
             ->join('lessons', 'lessons.id', '=', 'student_realizations.lesson_id')
             ->join('categories', 'categories.id', '=', 'lessons.category_id')
             ->where('users.role', 'student')
+            ->when($request->user()->role === 'member', fn (Builder $query) => $query->where('users.referred_by_member_id', $request->user()->id))
             ->when(trim($filters['student'] ?? '') !== '', function (Builder $query) use ($filters): void {
                 $term = trim($filters['student']);
                 $query->where(fn (Builder $students) => $students
@@ -72,7 +75,7 @@ class AdminRealizationController extends Controller
             ], $realizationQuery->get(), ['Student' => $filters['student'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All']);
         }
         $studentIds = (clone $query)->select('student_realizations.student_id')->distinct()->orderBy('student_realizations.student_id');
-        $studentPage = $studentIds->paginate(25)->withQueryString();
+        $studentPage = $studentIds->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
         $allForPage = collect();
         $batchForPage = collect();
         if ($studentPage->count()) {
@@ -87,6 +90,7 @@ class AdminRealizationController extends Controller
                 ->join('categories', 'categories.id', '=', 'lessons.category_id')
                 ->whereIn('student_realizations.student_id', $pageIds)
                 ->where('users.role', 'student')
+                ->when($request->user()->role === 'member', fn (Builder $query) => $query->where('users.referred_by_member_id', $request->user()->id))
                 ->orderByDesc('student_realizations.submitted_at')->orderByDesc('student_realizations.id')
                 ->select(['student_realizations.id', 'student_realizations.student_id', 'student_realizations.lesson_id',
                     'student_realizations.realization', 'student_realizations.questions', 'student_realizations.submitted_at', 'users.name as student_name',
@@ -109,14 +113,23 @@ class AdminRealizationController extends Controller
         }));
         $realizations = $studentPage;
 
-        $categories = Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'deleted_at']);
+        $categories = Category::withTrashed()->when($request->user()->role === 'member', function ($categories) use ($request): void {
+            $categories->whereHas('lessons.realizations.student', fn (Builder $query) => $query->where('users.role', 'student')->where('referred_by_member_id', $request->user()->id));
+        })->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'deleted_at']);
         $lessons = empty($filters['category_id']) ? collect() : Lesson::withTrashed()
-            ->where('category_id', $filters['category_id'])->orderBy('sort_order')->orderBy('id')
+            ->where('category_id', $filters['category_id'])
+            ->when($request->user()->role === 'member', fn ($lessons) => $lessons->whereHas('realizations.student', fn (Builder $query) => $query->where('role', 'student')->where('referred_by_member_id', $request->user()->id)))
+            ->orderBy('sort_order')->orderBy('id')
             ->get(['id', 'category_id', 'title', 'deleted_at']);
+
+        $batches = ZoomBatch::withTrashed()->when($request->user()->role === 'member', function ($query) use ($request): void {
+            $studentIds = User::query()->where('role', 'student')->where('referred_by_member_id', $request->user()->id)->select('id');
+            $query->whereIn('id', \App\Models\ZoomBatchMembership::query()->whereIn('student_id', $studentIds)->select('zoom_batch_id'));
+        })->orderBy('name')->get(['id', 'name', 'deleted_at']);
 
         return response()->json([
             'realizations' => $realizations,
-            'filters' => ['categories' => $categories, 'lessons' => $lessons, 'batches' => ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at'])],
+            'filters' => ['categories' => $categories, 'lessons' => $lessons, 'batches' => $batches],
         ]);
     }
 }

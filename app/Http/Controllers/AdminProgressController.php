@@ -30,6 +30,7 @@ class AdminProgressController extends Controller
             'date_from' => ['nullable', 'date_format:Y-m-d'],
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx'],
         ]);
         if (!empty($filters['date_from']) && !empty($filters['date_to']) && $filters['date_to'] < $filters['date_from']) {
@@ -114,7 +115,7 @@ class AdminProgressController extends Controller
                 $exportRows, ['Student' => $filters['student'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All']);
         }
 
-        $students = $students->paginate(25)->withQueryString();
+        $students = $students->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
         $students->getCollection()->transform(fn (User $student) => $this->studentRow($student));
 

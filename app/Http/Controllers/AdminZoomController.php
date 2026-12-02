@@ -18,6 +18,7 @@ class AdminZoomController extends Controller
             'search' => ['nullable', 'string', 'max:120'],
             'status' => ['nullable', Rule::in(['all', 'batch', 'unassigned', 'failed'])],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
 
         $settings = ZoomIntegrationSetting::query()->first();
@@ -31,7 +32,7 @@ class AdminZoomController extends Controller
             ->when($status === 'batch', fn ($query) => $query->whereHas('zoomBatchMemberships', fn ($membership) => $membership->where('status', 'active')))
             ->when($status === 'unassigned', fn ($query) => $query->whereDoesntHave('zoomBatchMemberships', fn ($membership) => $membership->where('status', 'active')))
             ->when($status === 'failed', fn ($query) => $query->whereHas('zoomBatchMemberships', fn ($membership) => $membership->where('status', 'active')->whereHas('zoomBatch.zoomSessions', fn ($session) => $session->whereHas('registrations', fn ($registration) => $registration->whereColumn('student_id', 'users.id')->where('registration_status', 'failed')))))
-            ->orderBy('name')->orderBy('id')->paginate(25)->withQueryString();
+            ->orderBy('name')->orderBy('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
         $students->getCollection()->transform(fn (User $student) => [
             'id' => $student->id,
