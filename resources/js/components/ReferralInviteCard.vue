@@ -1,0 +1,80 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { Check, Copy, Download, ExternalLink } from '@lucide/vue';
+import qrcode from 'qrcode-generator';
+
+const props = defineProps<{ referralUrl: string; serialNo?: string | null; accountLabel: string }>();
+const copied = ref(false);
+const message = ref('');
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+const qrSvg = computed(() => {
+  const code = qrcode(0, 'M');
+  code.addData(props.referralUrl, 'Byte');
+  code.make();
+  return code.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
+});
+const qrImageUrl = computed(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg.value)}`);
+
+async function copyLink() {
+  try {
+    await navigator.clipboard.writeText(props.referralUrl);
+  } catch {
+    const input = document.createElement('textarea');
+    input.value = props.referralUrl;
+    input.style.position = 'fixed';
+    input.style.opacity = '0';
+    document.body.append(input);
+    input.select();
+    const success = document.execCommand('copy');
+    input.remove();
+    if (!success) { message.value = 'Copying is unavailable in this browser. Select and copy the link above.'; return; }
+  }
+  copied.value = true;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => copied.value = false, 1800);
+}
+
+async function downloadQr() {
+  message.value = '';
+  const blob = new Blob([qrSvg.value], { type: 'image/svg+xml;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = `${props.accountLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-registration-qr.svg`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+</script>
+
+<template>
+  <section class="referral-invite-card" :aria-label="`${accountLabel} registration invitation`">
+    <div class="invite-copy">
+      <p class="eyebrow">YOUR INVITATION LINK</p>
+      <h2>Invite someone to study</h2>
+      <p>Share your personal link or let someone scan your QR code to register under your {{ accountLabel }} account.</p>
+      <code class="invite-url">{{ referralUrl }}</code>
+      <div class="invite-actions">
+        <button class="primary" type="button" @click="copyLink"><Check v-if="copied" :size="16" /><Copy v-else :size="16" />{{ copied ? 'Copied' : 'Copy link' }}</button>
+        <button class="secondary-button" type="button" @click="downloadQr"><Download :size="16" />Download QR code</button>
+        <a class="invite-open-link" :href="referralUrl" target="_blank" rel="noopener noreferrer">Open link <ExternalLink :size="14" /></a>
+      </div>
+      <p v-if="serialNo" class="invite-serial"><span>{{ accountLabel }} serial</span><b>{{ serialNo }}</b></p>
+      <p v-if="message" class="invite-message" role="status">{{ message }}</p>
+    </div>
+    <figure class="invite-qr">
+      <img :src="qrImageUrl" alt="QR code for your personal student registration link" loading="lazy">
+      <figcaption>Scan to open your registration link</figcaption>
+    </figure>
+  </section>
+</template>
+
+<style scoped>
+.referral-invite-card{display:grid;grid-template-columns:minmax(0,1fr) 190px;align-items:center;gap:1.25rem;padding:1.4rem;background:#fff;border:1px solid #dce7ed;border-radius:16px;box-shadow:0 8px 26px #1232430b}
+.invite-copy{min-width:0}.invite-copy h2{margin:.2rem 0 .45rem}.invite-copy>p:not(.eyebrow):not(.invite-serial):not(.invite-message){max-width:62ch;color:#536976}.invite-url{display:block;max-width:100%;overflow-wrap:anywhere;padding:.7rem .8rem;background:#f2f8fa;border:1px solid #e1edf1;border-radius:9px;color:#075c78;font-size:.9rem}
+.invite-actions{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-top:.85rem}.invite-actions button{display:inline-flex;align-items:center;justify-content:center;gap:.4rem}.invite-open-link{display:inline-flex;align-items:center;gap:.3rem;padding:.5rem;color:#075c78;font-weight:650;text-decoration:none}.invite-serial{display:flex;gap:.5rem;align-items:baseline;margin:.9rem 0 0;color:#536976;font-size:.85rem}.invite-serial b{color:#153746}.invite-message{margin:.75rem 0 0;color:#805a13;font-size:.88rem}
+.invite-qr{display:grid;justify-items:center;gap:.5rem;margin:0;padding:.75rem;background:#f7fafb;border:1px solid #e2edf1;border-radius:13px}.invite-qr img{display:block;width:148px;max-width:100%;aspect-ratio:1;object-fit:contain;background:#fff}.invite-qr figcaption{text-align:center;color:#536976;font-size:.76rem;line-height:1.35}
+@media(max-width:650px){.referral-invite-card{grid-template-columns:minmax(0,1fr);padding:1rem}.invite-qr{grid-row:1;width:min(100%,210px);justify-self:center}.invite-actions>*{flex:1 1 140px}.invite-open-link{justify-content:center}}
+</style>

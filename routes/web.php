@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 Route::redirect('/', '/login');
 Route::get('/login', fn () => view('app'))->name('login');
 Route::get('/register', function (Illuminate\Http\Request $request) {
+    $request->session()->forget('registration_referrer_id');
     $code = $request->query('ref');
     if (is_string($code) && $code !== '') {
         $referrer = App\Models\User::query()->whereIn('role', ['admin', 'member'])->where('referral_code', $code)->first();
@@ -18,7 +19,7 @@ Route::get('/register', function (Illuminate\Http\Request $request) {
 })->name('register');
 Route::get('/reset-password/{token}', fn () => view('app'))->middleware('guest')->name('password.reset');
 Route::get('/change-password', fn () => view('app'))->middleware('auth')->name('password.required-change');
-Route::post('/register', [AuthController::class, 'register'])->middleware(['guest', 'throttle:5,1']);
+Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
 Route::post('/login', [AuthController::class, 'login'])->middleware(['guest', 'throttle:5,1']);
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth');
 Route::get('/api/me', [AuthController::class, 'me'])->middleware('auth');
