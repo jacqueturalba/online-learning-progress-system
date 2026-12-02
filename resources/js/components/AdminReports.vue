@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { BarChart3, ChevronLeft, ChevronRight, FileText } from '@lucide/vue';
+import { BarChart3, ChevronLeft, ChevronRight } from '@lucide/vue';
 import GuideReferralReport from './GuideReferralReport.vue';
+import ReportSelector, { type ReportNavigationOption } from './ReportSelector.vue';
 const props = defineProps<{ memberMode?: boolean }>();
 
 type ReportKey = 'lesson_completion' | 'student_completion' | 'category_progress' | 'realizations' | 'transfers' | 'meeting_attendance' | 'batch_meeting_attendance' | 'members';
@@ -18,6 +19,22 @@ const reportOptions: { key: ReportKey; title: string; description: string; colum
   { key: 'meeting_attendance', title: 'Meeting attendance', description: 'Attendance is grouped per Zoom occurrence and participant. Unmatched participants remain unassigned for review.', columns: [{ key: 'batch_name', label: 'Batch' }, { key: 'category_name', label: 'Category' }, { key: 'meeting_title', label: 'Meeting' }, { key: 'occurrence_date', label: 'Occurrence', format: 'date' }, { key: 'meeting_schedule', label: 'Schedule' }, { key: 'student_name', label: 'Student / participant' }, { key: 'participant_name', label: 'Zoom participant name' }, { key: 'pseudocode', label: 'Pseudocode' }, { key: 'attendance_status', label: 'Status' }, { key: 'join_time', label: 'First join', format: 'date' }, { key: 'leave_time', label: 'Last leave', format: 'date' }, { key: 'total_duration_seconds', label: 'Duration', format: 'duration' }, { key: 'number_of_joins', label: 'Joins' }, { key: 'matching_method', label: 'Matching method' }, { key: 'registrant_id', label: 'Zoom registrant ID' }, { key: 'participant_id', label: 'Zoom participant ID' }, { key: 'participant_email', label: 'Participant email' }] },
   { key: 'batch_meeting_attendance', title: 'Batch meeting attendance', description: 'Spreadsheet view of student attendance across meeting occurrences for a selected batch.', columns: [] },
 ];
+const navigationOptions: ReportNavigationOption[] = [
+  ...reportOptions.map(report => ({
+    key: report.key,
+    title: report.title,
+    description: report.description,
+    group: report.key === 'members' ? 'Accounts and referrals'
+      : report.key === 'meeting_attendance' || report.key === 'batch_meeting_attendance' ? 'Meeting attendance'
+        : report.key === 'transfers' ? 'Student movement'
+          : 'Learning progress',
+  })),
+  { key: 'guide_referral', title: 'Guide / Referral Report', description: 'Review invited students, current guide assignments, contact details, and category summaries.', group: 'Accounts and referrals' },
+];
+const memberNavigationOptions: ReportNavigationOption[] = [
+  { key: 'category_progress', title: 'Lesson progress', description: 'View your students’ progress through their available categories.', group: 'My reports' },
+  { key: 'guide_referral', title: 'My referrals', description: 'Review the students currently attributed to your guide account.', group: 'My reports' },
+];
 type Category = { id: number; name: string; deleted_at?: string | null };
 type Lesson = { id: number; title: string; category_id: number };
 const activeReport = ref<ReportKey>(props.memberMode ? 'category_progress' : 'lesson_completion'), rows = ref<ReportRow[]>([]), categories = ref<Category[]>([]);
@@ -33,6 +50,8 @@ const batches = ref<Batch[]>([]), meetings = ref<Meeting[]>([]), attendanceSumma
 const categoryId = ref(''), lessonId = ref(''), paceGroup = ref(''), batchId = ref(''), meetingId = ref(''), occurrenceUuid = ref(''), attendanceStatus = ref('all'), dateFrom = ref(''), dateTo = ref(''), page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25);
 const loading = ref(false), error = ref(''), notice = ref(''), savingTransferId = ref<number | null>(null), transferTargets = ref<Record<number, string>>({});
 const referralReportOpen = ref(false);
+const selectedNavigationKey = computed(() => referralReportOpen.value ? 'guide_referral' : activeReport.value);
+const visibleNavigationOptions = computed(() => props.memberMode ? memberNavigationOptions : navigationOptions);
 const transferSummary = ref<{ eligible_students: number; transferred_students: number; not_transferred_students: number; transfer_rate: number } | null>(null);
 const config = computed(() => reportOptions.find(report => report.key === activeReport.value)!);
 const selectedMeeting = computed(() => meetings.value.find(meeting => String(meeting.id) === meetingId.value) || null);
@@ -75,6 +94,10 @@ async function load(targetPage = page.value) {
   finally { loading.value = false; }
 }
 function chooseReport(key: ReportKey) { activeReport.value = key; page.value = 1; void load(1); }
+function chooseNavigation(key: string) {
+  referralReportOpen.value = key === 'guide_referral';
+  if (key !== 'guide_referral' && key !== activeReport.value) chooseReport(key as ReportKey);
+}
 function applyFilters() { void load(1); }
 async function recordTransfer(row: ReportRow) {
   const toCategory = transferTargets.value?.[Number(row.id)];
@@ -156,8 +179,7 @@ onMounted(() => { if (props.memberMode) activeReport.value = 'category_progress'
 
 <template>
   <section class="admin-reports-page">
-    <nav v-if="!props.memberMode" class="report-tabs" aria-label="Report types"><button v-for="report in reportOptions" :key="report.key" :class="{ active: !referralReportOpen && activeReport === report.key }" :aria-current="!referralReportOpen && activeReport === report.key ? 'page' : undefined" @click="referralReportOpen=false;chooseReport(report.key)"><FileText :size="15" /><span>{{ report.title }}</span></button><button :class="{active:referralReportOpen}" @click="referralReportOpen=true"><FileText :size="15"/><span>Guide / Referral</span></button></nav>
-    <nav v-else class="report-tabs" aria-label="Member reports"><button :class="{active:!referralReportOpen}" @click="referralReportOpen=false;activeReport='category_progress';load(1)"><FileText :size="15"/><span>Lesson progress</span></button><button :class="{active:referralReportOpen}" @click="referralReportOpen=true"><FileText :size="15"/><span>My referrals</span></button></nav>
+    <ReportSelector :model-value="selectedNavigationKey" :options="visibleNavigationOptions" @update:model-value="chooseNavigation" />
     <GuideReferralReport v-if="referralReportOpen" :member-mode="props.memberMode" />
     <div v-else class="reports-panel">
       <div class="report-heading"><div><p class="eyebrow">ADMIN REPORTS</p><h2>{{ config.title }}</h2><p>{{ config.description }}</p></div><span class="report-record-count">{{ total }} records</span></div>
