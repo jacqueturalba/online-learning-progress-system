@@ -29,6 +29,7 @@ Route::post('/api/lessons/{lesson}/playback-session/revoke', [LearningController
 Route::get('/api/lessons/{lesson}/video', [LearningController::class, 'video'])->middleware(['auth', 'role:student', 'throttle:120,1'])->name('lessons.video');
 Route::get('/api/lessons/{lesson}/subtitles', [App\Http\Controllers\StudentSubtitleController::class, 'index'])->middleware(['auth', 'role:student', 'throttle:60,1'])->name('lessons.subtitles.index');
 Route::get('/api/lessons/{lesson}/subtitles/{language}', [App\Http\Controllers\StudentSubtitleController::class, 'track'])->whereIn('language', ['en', 'fil'])->middleware(['auth', 'role:student', 'throttle:120,1'])->name('lessons.subtitles.track');
+Route::get('/api/lessons/{lesson}/subtitle-tracks/{track}', [App\Http\Controllers\StudentSubtitleController::class, 'uploadedTrack'])->whereNumber('track')->middleware(['auth', 'role:student', 'throttle:120,1'])->name('lessons.subtitle-tracks.track');
 Route::put('/api/lessons/{lesson}/progress', [LearningController::class, 'saveProgress'])->middleware(['auth', 'role:student', 'throttle:60,1']);
 Route::post('/api/lessons/{lesson}/realizations', [App\Http\Controllers\StudentRealizationController::class, 'store'])->middleware(['auth', 'role:student', 'throttle:10,1,student-realizations:']);
 Route::put('/api/lessons/{lesson}/realizations', [App\Http\Controllers\StudentRealizationController::class, 'update'])->middleware(['auth', 'role:student', 'throttle:10,1,student-realizations:']);
@@ -40,6 +41,16 @@ Route::prefix('/admin')->middleware(['auth', 'role:admin'])->group(function () {
         ->name('admin.section');
 });
 Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function () {
+    Route::get('/lessons/{lesson}/subtitle-tracks', [App\Http\Controllers\AdminSubtitleTrackController::class, 'index']);
+    Route::post('/lessons/{lesson}/subtitle-tracks', [App\Http\Controllers\AdminSubtitleTrackController::class, 'upload']);
+    Route::post('/lessons/{lesson}/subtitle-tracks/finalize/{language}', [App\Http\Controllers\AdminSubtitleTrackController::class, 'finalizeAI'])->whereIn('language', ['en', 'fil']);
+    Route::post('/lessons/{lesson}/subtitle-tracks/{track}/cues/initialize', [App\Http\Controllers\AdminSubtitleTrackController::class, 'initializeCues'])->whereNumber('track');
+    Route::get('/lessons/{lesson}/subtitle-tracks/{track}/cues', [App\Http\Controllers\AdminSubtitleTrackController::class, 'listCues'])->whereNumber('track');
+    Route::patch('/lessons/{lesson}/subtitle-tracks/{track}/cues/{cue}/timing', [App\Http\Controllers\AdminSubtitleTrackController::class, 'correctCue'])->whereNumber('track')->whereUuid('cue');
+    Route::get('/lessons/{lesson}/subtitle-tracks/{track}/cues/{cue}/history', [App\Http\Controllers\AdminSubtitleTrackController::class, 'cueHistory'])->whereNumber('track')->whereUuid('cue');
+    Route::post('/lessons/{lesson}/subtitle-tracks/{track}/cues/aggregate', [App\Http\Controllers\AdminSubtitleTrackController::class, 'aggregateCues'])->whereNumber('track');
+    Route::post('/lessons/{lesson}/subtitle-tracks/{track}/approve', [App\Http\Controllers\AdminSubtitleTrackController::class, 'approve'])->whereNumber('track');
+    Route::put('/lessons/{lesson}/subtitle-tracks/{track}/settings', [App\Http\Controllers\AdminSubtitleTrackController::class, 'settings'])->whereNumber('track');
     Route::get('/lessons/{lesson}/subtitles', [App\Http\Controllers\AdminSubtitleController::class, 'index'])->name('admin.subtitles.index');
     Route::get('/lessons/{lesson}/subtitle-workflow', [App\Http\Controllers\AdminSubtitleWorkflowController::class, 'show'])->name('admin.subtitles.workflow');
     Route::get('/lessons/{lesson}/subtitle-generations/{generation}/review', [App\Http\Controllers\AdminSubtitleGenerationController::class, 'review'])->whereUuid('generation')->name('admin.subtitles.generation-review');

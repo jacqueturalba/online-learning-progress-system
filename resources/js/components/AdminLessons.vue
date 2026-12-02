@@ -9,9 +9,11 @@ import SubtitleCueEditor from './SubtitleCueEditor.vue';
 type Category = { id: number; name: string; deleted_at: string | null };
 type Lesson = { id: number; category_id: number; title: string; description: string | null; video_stream_url: string | null; thumbnail_url: string | null; duration_seconds: number | null; sort_order: number; is_published: boolean; deleted_at: string | null; progress_count: number; category?: Category };
 type SubtitleVersion = { operation_id?: number | null; generation_uuid?: string | null; language: 'en' | 'fil'; version_id: string; approved_at: string | null; is_current: boolean; download_url: string };
+type ManagedSubtitleTrack = { id: number; language: string; label: string; filename: string; format: string; source_type: string; approval_status: string; uploaded_at: string; student_enabled: boolean; is_default: boolean };
 type SubtitleWorkflow = { processing_method?: string; generation?: { uuid: string; status: string; processing_method: string; expected_chunk_count: number; registered_chunk_count: number; succeeded_chunk_count: number; failed_chunk_count: number; error_code?: string | null; error_message?: string | null; approved_version_uuid?: string | null; filipino_version_uuid?: string | null } | null; preparations: any[]; transcripts: any[]; alignments: any[]; translations: any[] };
 type TimestampIssue = { chunk_id: number; chunk_index: number; word_position: number; source_word_index: number; text: string; problem_code: string; problem: string; corrected: boolean; resolved?: boolean; correction_revision?: number | null; current_start?: unknown; current_end?: unknown; effective_start?: unknown; effective_end?: unknown; context: Array<{ position: number; text: string }> };
 const MAX_VIDEO_SIZE_BYTES = 1000 * 1024 * 1024;
+const { userId } = defineProps<{ userId: number }>();
 const processingMethodLabel = (method: string) => ({
   whisperx_standard: 'WhisperX standard',
   whisperx_bounded: 'WhisperX bounded windows',
@@ -23,6 +25,7 @@ const search = ref(''), categoryId = ref(''), status = ref('all'), page = ref(1)
 const uploadInputKey = ref(0);
 const subtitleLessonId = ref(''), subtitleVersions = ref<SubtitleVersion[]>([]), subtitleFiles = reactive<Record<number, File | null>>({});
 const subtitleLesson = ref<Lesson | null>(null), subtitleWorkflow = ref<SubtitleWorkflow | null>(null), workflowBusy = ref(false), workflowError = ref('');
+const uploadedTracks = ref<ManagedSubtitleTrack[]>([]), uploadLanguage = ref('en'), uploadLabel = ref('English'), uploadFile = ref<File | null>(null), uploadedCueEditorTrackId = ref<number | null>(null);
 const isCombinedWhisper1 = () => subtitleWorkflow.value?.processing_method === 'openai_whisper1';
 const workflowNotice = ref('');
 const workflowWarning = ref('');
@@ -298,12 +301,14 @@ async function refreshSubtitleWorkspace(manual = true) {
   if (manual) subtitlePollFailures = 0;
   workflowLoading.value = true; workflowError.value = '';
   try {
-    const [workflow, subtitles] = await Promise.all([
+    const [workflow, subtitles, uploaded] = await Promise.all([
       request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-workflow`),
       request(`/api/admin/lessons/${subtitleLessonId.value}/subtitles`),
+      request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks`),
     ]);
     subtitleWorkflow.value = workflow;
     subtitleVersions.value = subtitles.subtitles || [];
+    uploadedTracks.value = uploaded.tracks || [];
     if (timestampReviewUuid.value && (workflow.generation?.uuid !== timestampReviewUuid.value
       || !['needs_timestamp_review', 'ready_for_review'].includes(workflow.generation?.status || ''))) {
       timestampReviewUuid.value = ''; timestampIssues.value = []; timestampDraft.start = ''; timestampDraft.end = '';
@@ -354,6 +359,34 @@ async function refreshSubtitleWorkspace(manual = true) {
     workflowLoading.value = false;
     if (subtitleWorkflow.value && !workflowError.value) scheduleSubtitlePolling(subtitleWorkflow.value);
   }
+}
+
+async function uploadSubtitleFile() {
+  if (!subtitleLessonId.value || !uploadFile.value) return;
+  const body = new FormData(); body.append('language', uploadLanguage.value); body.append('label', uploadLabel.value); body.append('subtitle_file', uploadFile.value);
+  workflowBusy.value = true; workflowError.value = '';
+  try { await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks`, 'POST', body); uploadFile.value = null; await refreshSubtitleWorkspace(); workflowNotice.value = 'Subtitle uploaded and validated. It is pending approval.'; }
+  catch (caught) { workflowError.value = (caught as Error).message; }
+  finally { workflowBusy.value = false; }
+}
+async function openUploadedSubtitle(track: ManagedSubtitleTrack) {
+  uploadedCueEditorTrackId.value = track.id;
+}
+async function approveUploadedSubtitle(track: ManagedSubtitleTrack) {
+  if (!subtitleLessonId.value || !window.confirm(`Approve “${track.filename}” as the final ${track.label} subtitle?`)) return;
+  try { await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks/${track.id}/approve`, 'POST', {}); await refreshSubtitleWorkspace(); workflowNotice.value = 'Approved subtitle is final. Student playback remains disabled until you enable it.'; }
+  catch (caught) { workflowError.value = (caught as Error).message; }
+}
+async function saveTrackSetting(track: ManagedSubtitleTrack, enabled: boolean, makeDefault = false) {
+  if (!subtitleLessonId.value) return;
+  if (!window.confirm(makeDefault ? `Set ${track.label} as the default student subtitle?` : `${enabled ? 'Enable' : 'Disable'} ${track.label} for student playback?`)) return;
+  try { await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks/${track.id}/settings`, 'PUT', { enabled, default: makeDefault }); await refreshSubtitleWorkspace(); }
+  catch (caught) { workflowError.value = (caught as Error).message; }
+}
+async function finalizeGeneratedSubtitle(language: 'en' | 'fil') {
+  if (!subtitleLessonId.value) return;
+  try { await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks/finalize/${language}`, 'POST', {}); await refreshSubtitleWorkspace(); workflowNotice.value = `Approved ${language === 'en' ? 'English' : 'Filipino'} subtitles finalized without another AI request.`; }
+  catch (caught) { workflowError.value = (caught as Error).message; }
 }
 async function openSubtitleWorkspace(lesson: Lesson) {
   stopSubtitlePolling();
@@ -621,6 +654,34 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
     <p v-if="workflowNotice" class="category-notice" role="status">{{ workflowNotice }}</p>
     <p v-if="workflowWarning" class="subtitle-worker-warning" role="status">{{ workflowWarning }}</p>
     <p v-if="workflowLoading && !subtitleWorkflow" class="category-empty-state">Loading subtitle workflow…</p>
+    <section class="lesson-list-panel subtitle-workflow-section">
+      <h3>How to Prepare Your Lesson Subtitles</h3>
+      <ol><li>Choose existing subtitle files or generate new English subtitles.</li><li>Upload prepared files here, or use AI only when needed.</li><li>Review and correct subtitles in the editor when necessary, then approve them.</li><li>Choose approved subtitle tracks for students and preview the player.</li></ol>
+    </section>
+    <details class="subtitle-workflow-collapse" open>
+      <summary><strong>1. Upload Existing Subtitles</strong><span>Upload prepared SRT or VTT files. Multiple files and languages are supported.</span></summary>
+      <section class="lesson-list-panel subtitle-workflow-section">
+        <div class="subtitle-upload-form">
+          <label>Language code<input v-model="uploadLanguage" maxlength="35" placeholder="en, fil, es, fr"></label>
+          <label>Language name<input v-model="uploadLabel" maxlength="80" placeholder="Language name"></label>
+          <label>Subtitle file<input type="file" accept=".srt,.vtt,application/x-subrip,text/vtt" @change="uploadFile = ($event.target as HTMLInputElement).files?.[0] || null"></label>
+          <button class="primary" type="button" :disabled="workflowBusy || !uploadFile" @click="uploadSubtitleFile">Upload Subtitles</button>
+        </div>
+        <article v-for="track in uploadedTracks" :key="track.id" class="subtitle-operation-row">
+          <div class="subtitle-operation-heading"><strong>{{ track.label }} · {{ track.filename }}</strong><span class="category-state" :class="track.approval_status === 'approved' ? 'available' : 'archived'">{{ track.approval_status === 'approved' ? 'Approved · final' : 'Pending approval' }}</span></div>
+          <small>{{ track.format }} · Uploaded {{ new Date(track.uploaded_at).toLocaleString() }} · {{ track.source_type }}</small>
+          <div class="subtitle-actions">
+            <button class="primary" type="button" :disabled="track.approval_status === 'approved'" @click="approveUploadedSubtitle(track)">Approve as Final Subtitle</button>
+            <button class="secondary-button" type="button" @click="openUploadedSubtitle(track)">Open in Subtitle Editor</button>
+            <button v-if="track.approval_status === 'approved'" class="secondary-button" type="button" @click="saveTrackSetting(track, !track.student_enabled)">{{ track.student_enabled ? 'Disable Subtitle' : 'Enable for Student Playback' }}</button>
+            <button v-if="track.approval_status === 'approved' && track.student_enabled" class="secondary-button" type="button" @click="saveTrackSetting(track, true, true)">Set as Default</button>
+            <span v-if="track.student_enabled" class="category-state available">{{ track.is_default ? 'Enabled · default' : 'Enabled for students' }}</span>
+          </div>
+        </article>
+        <SubtitleCueEditor v-if="uploadedCueEditorTrackId" :lesson-id="subtitleLesson.id" :lesson-title="subtitleLesson.title" :user-id="userId" :track-id="uploadedCueEditorTrackId" @close="uploadedCueEditorTrackId = null; refreshSubtitleWorkspace()" @aggregated="refreshSubtitleWorkspace()" />
+        <p v-if="uploadedTracks.length === 0" class="category-empty-state">No uploaded subtitle files yet.</p>
+      </section>
+    </details>
     <template v-if="subtitleWorkflow">
       <!--<div v-if="subtitleWorkflow.transcripts.some(item => item.audio?.url)" class="subtitle-shared-audio" aria-label="Shared lesson audio player">
         <strong>Lesson recording</strong>
@@ -630,12 +691,13 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         <small v-else class="muted">Select a transcript section to seek to its position. Audio time starts at the prepared audio timeline offset.</small>
       </div>
       <p v-else-if="subtitleWorkflow.transcripts.length" class="category-empty-state">The full-length prepared audio is unavailable for these transcript records.</p>-->
+      <details class="subtitle-workflow-collapse"><summary><strong>2. Generate New Subtitles</strong><span>Use AI when an existing subtitle file is unavailable or unsuitable.</span></summary>
       <section class="lesson-list-panel subtitle-workflow-section">
         <div class="subtitle-workflow-toolbar"><span class="muted">Status refreshes while queue work is active.</span><button class="secondary-button" type="button" :disabled="workflowLoading" @click="refreshSubtitleWorkspace()">{{ workflowLoading ? 'Refreshing…' : 'Refresh status' }}</button></div>
         <div class="category-editor-heading"><div><h3>{{ isCombinedWhisper1() ? 'English Transcription & Word Timestamps' : 'English transcript' }}</h3><p class="muted">{{ isCombinedWhisper1() ? 'Generate English subtitles with word-level timestamps using OpenAI Whisper-1 in a single transcription request per audio chunk.' : 'Prepare audio, transcribe, edit, approve, then align with WhisperX.' }}</p></div><span class="category-state" :class="isCombinedWhisper1() ? (subtitleWorkflow.alignments.some(item => item.processing_method === 'openai_whisper1' && (item.status === 'succeeded' || item.review_available)) ? 'available' : 'unavailable') : (subtitleWorkflow.transcripts.some(item => item.approved) ? 'available' : 'unavailable')">{{ isCombinedWhisper1() ? (subtitleWorkflow.alignments.some(item => item.processing_method === 'openai_whisper1' && item.status === 'partial') ? 'Partial timestamps · review required' : subtitleWorkflow.alignments.some(item => item.processing_method === 'openai_whisper1' && item.status === 'succeeded') ? 'Word timestamps ready for review' : subtitleWorkflow.alignments.some(item => item.processing_method === 'openai_whisper1' && item.status === 'failed') ? 'Timestamp generation failed' : 'Awaiting transcription') : (subtitleWorkflow.transcripts.some(item => item.approved) ? 'Transcript approved' : 'Needs review') }}</span></div>
-        <button class="primary" type="button" :disabled="workflowBusy" @click="generateEnglishTranscript">{{ workflowBusy ? (isCombinedWhisper1() ? 'Queueing…' : 'Queueing…') : (isCombinedWhisper1() ? 'Generate English Subtitles' : 'Generate English transcript') }}</button>
+        <p class="subtitle-credit-notice">OpenAI credits are limited. Please prioritize uploading an existing subtitle file whenever possible.</p><button class="primary" type="button" :disabled="workflowBusy" @click="generateEnglishTranscript">{{ workflowBusy ? 'Queueing…' : 'Generate English Subtitles' }}</button>
         <p class="muted">{{ isCombinedWhisper1() ? 'Transcribing audio and generating word timestamps...' : 'Audio preparation and transcription run in the background. Transcription uses the assigned provider.' }}</p>
-        <div v-for="prep in subtitleWorkflow.preparations" :key="prep.operation_id" class="subtitle-operation-row">
+        <details v-for="prep in subtitleWorkflow.preparations" :key="prep.operation_id" class="subtitle-preparation-details"><summary><strong>Audio Preparation #{{ prep.operation_id }}</strong><span class="category-state" :class="prep.status === 'succeeded' ? 'available' : prep.status === 'failed' ? 'unavailable' : 'archived'">{{ prep.status === 'succeeded' ? 'Audio ready' : prep.status === 'processing' ? 'Preparing audio' : prep.status }}</span></summary><div class="subtitle-operation-row">
           <strong>Audio preparation #{{ prep.operation_id }}</strong><span class="category-state" :class="prep.status === 'succeeded' ? 'available' : prep.status === 'failed' ? 'unavailable' : 'archived'">{{ prep.status === 'succeeded' ? 'Audio ready' : prep.status === 'processing' ? 'Preparing audio' : prep.status }}</span>
           <p v-if="prep.error_message" class="student-error">{{ prep.error_message }}</p>
           <small v-if="prep.status === 'queued'">Waiting for the {{ prep.queue?.queue || 'audio preparation' }} queue worker.</small>
@@ -644,7 +706,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
           <template v-for="chunk in prep.chunks" :key="`timing-error-${chunk.operation_id}`"><small v-if="chunk.subtitle_error_message || chunk.subtitle_warning" class="student-error">Chunk {{ chunk.operation_id }} · {{ chunk.subtitle_warning || chunk.subtitle_error_message }}</small></template>
           <small v-for="chunk in failedTranscriptionChunks(prep)" :key="`error-${chunk.operation_id}`" class="student-error">{{ isCombinedWhisper1() ? 'Transcription and timestamp generation' : 'Transcription' }} chunk {{ chunk.operation_id }} failed{{ chunk.error_code ? ` (${chunk.error_code})` : '' }}: {{ chunk.error_message || 'No error detail was recorded.' }}</small>
           <small v-if="preparationHasFailedChunk(prep)" class="student-error">A {{ isCombinedWhisper1() ? 'transcription and timestamp' : 'transcription' }} chunk failed. Check the operation error before retrying generation.</small>
-        </div>
+        </div></details>
         <article v-for="transcript in subtitleWorkflow.transcripts.filter(item => item.processing_method !== 'openai_whisper1')" :key="transcript.operation_id" class="subtitle-operation-row">
           <div class="subtitle-operation-heading"><strong>Transcript #{{ transcript.operation_id }}</strong><span class="category-state" :class="transcript.approved ? 'available' : transcript.status === 'failed' ? 'unavailable' : 'archived'">{{ transcript.approved ? 'Approved' : transcript.status === 'succeeded' ? 'Pending review' : transcript.status }}</span></div>
           <small>Timeline offset {{ Number(transcript.offset_seconds || 0).toFixed(3) }} seconds · {{ (transcriptDrafts[transcript.operation_id] || '').length.toLocaleString() }} characters</small>
@@ -661,7 +723,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         <div class="category-editor-heading"><div><h3>Complete lesson English subtitles</h3><p class="muted">This review uses the active generation’s validated lesson-wide SRT. Chunk results cannot be approved separately.</p></div><span class="category-state" :class="subtitleWorkflow.generation.status === 'english_approved' ? 'available' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'available' : subtitleWorkflow.generation.status === 'failed' || subtitleWorkflow.generation.status === 'superseded' ? 'unavailable' : 'archived'">{{ subtitleWorkflow.generation.status === 'english_approved' ? 'English approved' : subtitleWorkflow.generation.status === 'ready_for_review' ? 'Ready for English review' : subtitleWorkflow.generation.status === 'needs_timestamp_review' ? 'Needs timestamp review' : subtitleWorkflow.generation.status === 'failed' ? 'Generation failed' : subtitleWorkflow.generation.status === 'superseded' ? 'Superseded' : 'Generation processing' }}</span></div>
         <small>Generation {{ subtitleWorkflow.generation.uuid }} · {{ subtitleWorkflow.generation.succeeded_chunk_count }}/{{ subtitleWorkflow.generation.expected_chunk_count }} chunks succeeded</small>
         <p v-if="subtitleWorkflow.generation.error_message" class="student-error" role="alert">{{ subtitleWorkflow.generation.error_message }}</p>
-        <SubtitleCueEditor v-if="cueEditorGeneration === subtitleWorkflow.generation.uuid" :lesson-id="subtitleLesson.id" :lesson-title="subtitleLesson.title" :generation-uuid="cueEditorGeneration" @close="cueEditorGeneration = ''; refreshSubtitleWorkspace()" @aggregated="onCueEditorAggregated" />
+        <SubtitleCueEditor v-if="cueEditorGeneration" :lesson-id="subtitleLesson.id" :lesson-title="subtitleLesson.title" :user-id="userId" :generation-uuid="cueEditorGeneration" @close="cueEditorGeneration = ''; refreshSubtitleWorkspace()" @aggregated="onCueEditorAggregated" />
         <div v-else-if="['needs_timestamp_review', 'ready_for_review'].includes(subtitleWorkflow.generation.status)" class="subtitle-operation-row">
           <p>Review subtitle cues and adjust millisecond timing. Cue text and original word timestamps remain preserved as source data.</p>
           <button class="primary" type="button" @click="openCueEditor">Open cue correction editor</button>
@@ -675,6 +737,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
           <div class="subtitle-actions"><button class="secondary-button" type="button" :disabled="subtitleDraftSaving.generationDraft" @click="saveGenerationEnglishDraft">{{ subtitleDraftSaving.generationDraft ? 'Saving…' : 'Save Changes' }}</button><button class="primary" type="button" :disabled="subtitleDraftSaving.generationApprove" @click="approveGenerationEnglish">{{ subtitleDraftSaving.generationApprove ? 'Approving…' : 'Approve English subtitles' }}</button></div>
         </div>
         <a v-if="subtitleWorkflow.generation.status === 'english_approved' && subtitleWorkflow.generation.approved_version_uuid" class="text-link" :href="approvedGenerationDownloadUrl()">Download approved English SRT</a>
+        <button v-if="subtitleWorkflow.generation.status === 'english_approved' && subtitleWorkflow.generation.approved_version_uuid" class="secondary-button" type="button" @click="finalizeGeneratedSubtitle('en')">Finalize English Subtitle</button>
         <div v-if="subtitleWorkflow.generation.status === 'english_approved' && subtitleWorkflow.generation.approved_version_uuid" class="subtitle-actions">
           <button class="primary" type="button" :disabled="workflowBusy" @click="generateGenerationFilipinoTranslation">{{ workflowBusy ? 'Queueing…' : 'Translate approved English subtitles into Filipino' }}</button>
           <a v-if="subtitleWorkflow.generation.filipino_version_uuid" class="text-link" :href="`/api/admin/lessons/${subtitleLesson.id}/subtitle-generations/${subtitleWorkflow.generation.uuid}/filipino-versions/${subtitleWorkflow.generation.filipino_version_uuid}/download`">Download approved Filipino SRT</a>
@@ -721,6 +784,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
 
       <section class="lesson-list-panel subtitle-workflow-section">
         <div class="category-editor-heading"><div><h3>Filipino translation and subtitles</h3><p class="muted">Translation is based on an approved English transcript and only enabled after English subtitles are approved.</p></div></div>
+        <button v-if="subtitleWorkflow.translations.some(item => item.approved)" class="secondary-button" type="button" @click="finalizeGeneratedSubtitle('fil')">Finalize Filipino Subtitle</button>
         <p v-if="!subtitleWorkflow.translations.length" class="category-empty-state">No Filipino translations have been queued.</p>
         <article v-for="translation in subtitleWorkflow.translations" :key="translation.operation_id" class="subtitle-operation-row">
           <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' || translation.source_current === false ? 'unavailable' : 'archived'">{{ translation.source_current === false ? 'Outdated English source' : translation.approved ? 'Approved' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
@@ -754,6 +818,13 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
           <small v-else-if="!translation.cue_editor_active">Legacy text-only translations require a timed SRT upload before approval.</small>
         </article>
       </section>
+      </details>
+      <section class="lesson-list-panel subtitle-workflow-section">
+        <h3>Subtitle Display Options</h3><p class="muted">Choose which approved subtitle languages students can use in the lesson video player.</p>
+        <div class="subtitle-actions"><button v-if="subtitleVersions.some(item => item.language === 'en' && item.is_current)" class="secondary-button" type="button" @click="finalizeGeneratedSubtitle('en')">Finalize Approved English Subtitle</button><button v-if="subtitleVersions.some(item => item.language === 'fil' && item.is_current)" class="secondary-button" type="button" @click="finalizeGeneratedSubtitle('fil')">Finalize Approved Filipino Subtitle</button></div>
+        <div v-for="track in uploadedTracks.filter(item => item.approval_status === 'approved')" :key="'display-'+track.id" class="subtitle-operation-row"><strong>{{ track.label }}</strong><span>{{ track.source_type === 'uploaded' ? 'Uploaded' : 'AI-generated' }} · Approved and final · {{ track.student_enabled ? 'Enabled' : 'Disabled' }}{{ track.is_default ? ' · Default' : '' }}</span><div class="subtitle-actions"><button class="secondary-button" type="button" @click="saveTrackSetting(track, !track.student_enabled)">{{ track.student_enabled ? 'Disable Subtitle' : 'Enable for Student Playback' }}</button><button v-if="track.student_enabled" class="secondary-button" type="button" @click="saveTrackSetting(track, true, true)">Set as Default</button></div></div>
+        <p v-if="!uploadedTracks.some(item => item.approval_status === 'approved')" class="category-empty-state">No approved final uploaded tracks are available yet.</p>
+      </section>
 
       <section class="lesson-list-panel subtitle-workflow-section">
         <div class="category-editor-heading"><div><h3>Approved subtitle downloads</h3><p class="muted">Each link downloads the exact approved version.</p></div></div>
@@ -762,7 +833,6 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
           <a v-for="version in subtitleVersions.filter(item => item.language === language)" :key="version.version_id" :href="version.download_url" class="text-link">Download {{ version.is_current ? 'current approved' : 'approved' }} version{{ version.approved_at ? ` · ${new Date(version.approved_at).toLocaleDateString()}` : '' }}</a>
           <span v-if="!subtitleVersions.some(item => item.language === language)" class="category-state unavailable">Not approved</span>
         </div>
-        <div class="approved-subtitle-language future-video-download"><strong>Video with selectable subtitle tracks</strong><span class="category-state unavailable">Future enhancement</span></div>
         <small>Subtitle downloads are available only to authorized admins.</small>
       </section>
     </template>

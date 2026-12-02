@@ -11,6 +11,7 @@ use App\Models\AiIntegration;
 use App\Models\AiServiceAssignment;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Events\CommandFinished;
 use App\Services\WhisperxProcessRunner;
@@ -33,6 +34,7 @@ class AppServiceProvider extends ServiceProvider
     }
     public function boot(): void
     {
+        Auth::guard('web')->setRememberDuration((int) config('auth.remember_minutes', 43200));
         Gate::policy(AiIntegration::class, AiIntegrationPolicy::class);
         Gate::policy(AiServiceAssignment::class, AiServiceAssignmentPolicy::class);
         $databaseCommandGuard = app(PreventDestructiveDatabaseCommands::class);

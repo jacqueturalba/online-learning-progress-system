@@ -3,10 +3,12 @@
 use App\Models\AiOperationUsage;
 use App\Models\Category;
 use App\Models\Lesson;
+use App\Models\LessonSubtitleTrack;
 use App\Models\User;
 use App\Services\ApprovedSubtitleService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\UploadedFile;
 
 uses(RefreshDatabase::class);
 
@@ -54,6 +56,7 @@ function approveStudentEnglishTrack(Lesson $lesson, string $srt): array
         ],
     ]);
     $version = app(ApprovedSubtitleService::class)->approve($lesson, $operation, 'en', 1, null, $srt);
+    LessonSubtitleTrack::create(['lesson_id' => $lesson->id, 'language' => 'en', 'label' => 'English', 'source_type' => 'ai_generated', 'filename' => 'english.srt', 'format' => 'srt', 'original_path' => $version['path'], 'final_path' => $version['path'], 'approval_status' => 'approved', 'approved_at' => now(), 'student_enabled' => true, 'is_default' => true]);
 
     return [$operation, $version, $path];
 }
@@ -72,6 +75,7 @@ function approveStudentFilipinoTrack(Lesson $lesson, string $srt, string $text):
         ],
     ]);
     $version = app(ApprovedSubtitleService::class)->approve($lesson, $operation, 'fil', 1);
+    LessonSubtitleTrack::create(['lesson_id' => $lesson->id, 'language' => 'fil', 'label' => 'Filipino', 'source_type' => 'ai_generated', 'filename' => 'filipino.srt', 'format' => 'srt', 'original_path' => $version['path'], 'final_path' => $version['path'], 'approval_status' => 'approved', 'approved_at' => now(), 'student_enabled' => true]);
 
     return [$operation, $version, $path];
 }
@@ -170,4 +174,87 @@ it('requires student authentication for subtitle track discovery and delivery', 
 
     $this->getJson('/api/lessons/'.$lesson->id.'/subtitles')->assertUnauthorized();
     $this->getJson('/api/lessons/'.$lesson->id.'/subtitles/en')->assertUnauthorized();
+});
+
+it('hides a disabled approved track and refuses direct delivery', function () {
+    Storage::fake('local');
+    $lesson = studentSubtitlePlaybackLesson(studentSubtitlePlaybackCategory());
+    $student = studentSubtitlePlaybackUser();
+    [$operation, $version] = approveStudentEnglishTrack($lesson, "1\n00:00:01,000 --> 00:00:02,000\nHidden.\n");
+    $track = LessonSubtitleTrack::where('lesson_id', $lesson->id)->firstOrFail();
+    $track->update(['student_enabled' => false]);
+    $this->actingAs($student)->getJson('/api/lessons/'.$lesson->id.'/subtitles')->assertOk()->assertJsonCount(0, 'tracks');
+    $this->get('/api/lessons/'.$lesson->id.'/subtitle-tracks/'.$track->id)->assertNotFound();
+});
+
+it('uploads an independent subtitle source, approves it, enables it, and serves the track securely', function () {
+    Storage::fake('local');
+    $lesson = studentSubtitlePlaybackLesson(studentSubtitlePlaybackCategory());
+    $admin = studentSubtitlePlaybackUser('admin');
+    $student = studentSubtitlePlaybackUser();
+    $this->actingAs($admin);
+    $source = "1\n00:00:01,125 --> 00:00:03,875\nKeep  punctuation!\n";
+    $response = $this->actingAs($admin)->post('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks', [
+        'language' => 'en', 'label' => 'English', 'subtitle_file' => UploadedFile::fake()->createWithContent('lesson.srt', $source),
+    ])->assertCreated();
+    $this->post('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks', [
+        'language' => 'es', 'label' => 'Spanish', 'subtitle_file' => UploadedFile::fake()->createWithContent('lesson.vtt', "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHola.\n"),
+    ])->assertCreated()->assertJsonPath('track.format', 'VTT');
+    $id = $response->json('track.id');
+    expect(Storage::disk('local')->get('uploaded-subtitles/'.$lesson->id.'/'.basename(dirname((string) LessonSubtitleTrack::findOrFail($id)->original_path)).'/original.srt'))->toBe($source);
+    $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$id.'/approve')->assertOk();
+    $this->putJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$id.'/settings', ['enabled' => true, 'default' => true])->assertOk();
+    $listed = $this->actingAs($student)->getJson('/api/lessons/'.$lesson->id.'/subtitles')->assertOk()
+        ->assertJsonCount(1, 'tracks')->assertJsonPath('tracks.0.default', true)->json('tracks.0');
+    $this->get($listed['url'])->assertOk()->assertSee('00:00:01.125 --> 00:00:03.875', false)->assertSee('Keep  punctuation!', false);
+    $this->actingAs($admin)->putJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$id.'/settings', ['enabled' => false, 'default' => false])->assertOk();
+    $this->actingAs($student)->get('/api/lessons/'.$lesson->id.'/subtitle-tracks/'.$id)->assertNotFound();
+});
+
+it('edits uploaded cues in the shared cue editor with source isolation, revisions, conflict handling, and approval gating', function () {
+    Storage::fake('local');
+    $lesson = studentSubtitlePlaybackLesson(studentSubtitlePlaybackCategory());
+    $admin = studentSubtitlePlaybackUser('admin');
+    $student = studentSubtitlePlaybackUser();
+    $this->actingAs($admin);
+    $originalEn = "1\n00:00:01,000 --> 00:00:03,000\nHello there.\n";
+    $originalFil = "1\n00:00:01,000 --> 00:00:03,000\nKumusta rito.\n";
+    $upload = fn (string $language, string $label, string $filename, string $contents) => $this->postJson(
+        '/api/admin/lessons/'.$lesson->id.'/subtitle-tracks', [
+            'language' => $language, 'label' => $label,
+            'subtitle_file' => UploadedFile::fake()->createWithContent($filename, $contents),
+        ])->assertCreated()->json('track');
+    $en = $upload('en', 'English', 'english.srt', $originalEn);
+    $fil = $upload('fil', 'Filipino', 'filipino.srt', $originalFil);
+    $sameLanguage = $upload('en', 'English alternate', 'english-alt.srt', $originalEn);
+    expect($en['id'])->not->toBe($sameLanguage['id']);
+
+    $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/cues/initialize')
+        ->assertCreated()->assertJsonPath('track_id', $en['id'])->assertJsonPath('track.language', 'en');
+    $enCue = $this->getJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/cues')
+        ->assertOk()->json('cues.0');
+    $filCue = $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$fil['id'].'/cues/initialize')
+        ->assertCreated()->json('cues.0');
+    $alternateCue = $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$sameLanguage['id'].'/cues/initialize')
+        ->assertCreated()->json('cues.0');
+    expect($enCue['text'])->toBe('Hello there.')->and($filCue['text'])->toBe('Kumusta rito.')
+        ->and($alternateCue['id'])->not->toBe($enCue['id']);
+
+    $cueUrl = '/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/cues/'.$enCue['id'].'/timing';
+    $this->patchJson($cueUrl, ['text' => 'Hello, friend!', 'start_ms' => 1250, 'end_ms' => 3750, 'expected_revision' => 0])
+        ->assertOk()->assertJsonPath('revision', 1)->assertJsonPath('text', 'Hello, friend!');
+    $this->patchJson($cueUrl, ['text' => 'Stale text.', 'start_ms' => 1250, 'end_ms' => 3750, 'expected_revision' => 0])
+        ->assertStatus(409)->assertJsonPath('current_revision', 1);
+    $this->getJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/cues/'.$enCue['id'].'/history')
+        ->assertOk()->assertJsonCount(1, 'history')->assertJsonPath('history.0.text', 'Hello, friend!')
+        ->assertJsonPath('history.0.previous_text', 'Hello there.');
+    $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/approve')
+        ->assertUnprocessable();
+    $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/cues/aggregate')
+        ->assertOk()->assertJsonPath('status', 'pending_approval');
+    $this->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/'.$en['id'].'/approve')->assertOk();
+    expect(Storage::disk('local')->get(LessonSubtitleTrack::findOrFail($en['id'])->original_path))->toBe($originalEn);
+    expect(LessonSubtitleTrack::findOrFail($fil['id'])->approval_status)->toBe('pending')
+        ->and(LessonSubtitleTrack::findOrFail($sameLanguage['id'])->approval_status)->toBe('pending');
+    $this->actingAs($student)->getJson('/api/lessons/'.$lesson->id.'/subtitles')->assertOk()->assertJsonCount(0, 'tracks');
 });

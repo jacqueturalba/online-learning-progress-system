@@ -3,11 +3,14 @@
 use App\Http\Controllers\AdminSubtitleGenerationController;
 use App\Models\Category;
 use App\Models\Lesson;
+use App\Models\LessonSubtitleTrack;
+use App\Models\LessonSubtitleTrackCue;
 use App\Models\SubtitleGenerationWordTimestampCorrection;
 use App\Models\User;
 use App\Services\SubtitleGenerationAggregator;
 use App\Services\SubtitleGenerationService;
 use App\Services\SubtitleGenerationTimestampCorrectionService;
+use App\Services\UploadedSubtitleCueService;
 use App\Services\SubtitleProcessingMethod;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -208,4 +211,54 @@ it('ignores a correction whose generation and chunk do not belong together', fun
     $srt = Storage::disk('local')->get($target->aggregate_srt_reference);
     expect($srt)->toContain('00:00:01,000 --> 00:00:01,400', 'Original timing.')
         ->not->toContain('00:00:03,000 --> 00:00:03,400');
+});
+
+it('stores uploaded cue revisions and final SRTs on the isolated MariaDB target', function () {
+    assertPhase7MariaDbTarget();
+    $tables = DB::connection('mysql')->select("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('lesson_subtitle_tracks', 'lesson_subtitle_track_cues', 'lesson_subtitle_track_cue_corrections')");
+    expect(collect($tables)->pluck('ENGINE')->unique()->values()->all())->toBe(['InnoDB']);
+    DB::beginTransaction();
+    $directory = null;
+    try {
+        $suffix = bin2hex(random_bytes(8));
+        $category = Category::query()->create(['name' => 'Uploaded cue MariaDB '.$suffix, 'sort_order' => 1, 'is_active' => true]);
+        $lesson = Lesson::query()->create(['category_id' => $category->id, 'title' => 'Uploaded cue '.$suffix, 'sort_order' => 1, 'duration_seconds' => 60]);
+        $admin = User::query()->create(['name' => 'Uploaded cue admin', 'email' => 'uploaded-cue-'.$suffix.'@example.test',
+            'password' => 'local-fixture-only', 'role' => 'admin', 'email_verified_at' => now()]);
+        $directory = 'uploaded-subtitles/'.$lesson->id.'/mariadb-'.$suffix;
+        if (Storage::disk('local')->exists($directory)) throw new RuntimeException('Unique MariaDB fixture storage path already exists.');
+        Storage::disk('local')->makeDirectory($directory);
+        $original = "1\n00:00:01,000 --> 00:00:03,000\nOriginal MariaDB cue.\n";
+        Storage::disk('local')->put($directory.'/original.srt', $original);
+        $track = LessonSubtitleTrack::query()->create(['lesson_id' => $lesson->id, 'language' => 'en', 'label' => 'English',
+            'source_type' => 'uploaded', 'filename' => 'original.srt', 'format' => 'srt',
+            'original_path' => $directory.'/original.srt', 'final_path' => $directory.'/original.srt']);
+
+        $service = app(UploadedSubtitleCueService::class);
+        $initial = $service->initialize($lesson, (int) $track->id);
+        $cue = $initial['cues'][0];
+        expect($initial['track_id'])->toBe((int) $track->id)->and($cue['revision'])->toBe(0);
+        $saved = $service->correct($lesson, (int) $track->id, $cue['id'], 'Corrected MariaDB cue.',
+            1200, 3400, 0, (int) $admin->id);
+        expect($saved['revision'])->toBe(1);
+        try {
+            $service->correct($lesson, (int) $track->id, $cue['id'], 'Stale correction.', 1300, 3500, 0, (int) $admin->id);
+            throw new RuntimeException('The stale uploaded cue revision was unexpectedly accepted.');
+        } catch (\App\Services\SubtitleCueConflictException $conflict) {
+            expect($conflict->currentRevision)->toBe(1);
+        }
+        $history = $service->history($lesson, (int) $track->id, $cue['id']);
+        expect($history['history'])->toHaveCount(1)->and($history['history'][0]['previous_text'])->toBe('Original MariaDB cue.');
+        $final = $service->aggregate($lesson, (int) $track->id);
+        $track->refresh();
+        expect($final['status'])->toBe('pending_approval')
+            ->and($service->hasUnaggregatedCorrections($track))->toBeFalse()
+            ->and(Storage::disk('local')->get($track->original_path))->toBe($original)
+            ->and(Storage::disk('local')->get($track->final_path))->toContain('Corrected MariaDB cue.')
+            ->and(LessonSubtitleTrackCue::where('track_id', $track->id)->firstOrFail()->revision)->toBe(1);
+        assertPhase7MariaDbTarget();
+    } finally {
+        DB::rollBack();
+        if ($directory !== null && Storage::disk('local')->exists($directory)) Storage::disk('local')->deleteDirectory($directory);
+    }
 });
