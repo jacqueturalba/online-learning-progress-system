@@ -34,7 +34,7 @@ class AdminBatchAttendanceController extends Controller
 
     public function index(Request $request, ReportXlsxExporter $exporter)
     {
-        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'page' => ['nullable','integer','min:1'], 'format' => ['nullable','in:xlsx']]);
+        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'page' => ['nullable','integer','min:1'], 'per_page' => ['nullable','integer',\Illuminate\Validation\Rule::in([25,50,100,500])], 'format' => ['nullable','in:xlsx']]);
         $batches = ZoomBatch::withTrashed()->withCount(['memberships as student_count'])->orderBy('name')->get(['id','name','status','deleted_at']);
         $settings = ZoomAttendanceSetting::query()->first() ?? ZoomAttendanceSetting::query()->create([]);
         $batch = isset($filters['batch_id']) ? ZoomBatch::withTrashed()->findOrFail($filters['batch_id']) : null;
@@ -47,8 +47,8 @@ class AdminBatchAttendanceController extends Controller
             $memberships = $membershipQuery?->with('student.enrollmentForms')->orderBy('joined_at')->get()->unique('student_id') ?? collect();
         } else {
             $studentPage = $membershipQuery
-                ? (clone $membershipQuery)->select('student_id')->distinct()->orderBy('student_id')->paginate(25)->withQueryString()
-                : new LengthAwarePaginator([], 0, 25, $page, ['path' => $request->url(), 'query' => $request->query()]);
+                ? (clone $membershipQuery)->select('student_id')->distinct()->orderBy('student_id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString()
+                : new LengthAwarePaginator([], 0, (int) ($filters['per_page'] ?? 25), $page, ['path' => $request->url(), 'query' => $request->query()]);
             $studentIds = $studentPage->getCollection()->pluck('student_id');
             $memberships = $studentIds->isEmpty() ? collect() : ZoomBatchMembership::query()->with('student.enrollmentForms')
                 ->where('zoom_batch_id', $batch->id)->whereIn('student_id', $studentIds)->orderBy('joined_at')->get()->unique('student_id');

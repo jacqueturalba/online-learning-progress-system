@@ -27,9 +27,10 @@ class AdminStudentController extends Controller
             'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'pace_group' => ['nullable', Rule::in(['A', 'B', 'C', 'D', 'not_grouped'])],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
 
-        $query = User::query()->where('role', 'student')->with('paceGroup')->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
+        $query = User::query()->where('role', 'student')->with(['paceGroup', 'referredByMember:id,name,role,serial_no'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
             ->with(['categoryProgress' => fn ($progress) => $progress->with('category')->orderByDesc('updated_at')->orderByDesc('id')]);
 
         if ($search = trim($filters['search'] ?? '')) {
@@ -48,7 +49,7 @@ class AdminStudentController extends Controller
             else $query->where('pace_group', $filters['pace_group']);
         }
 
-        $students = $query->orderByDesc('created_at')->orderByDesc('id')->paginate(25)->withQueryString();
+        $students = $query->orderByDesc('created_at')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
         $studentIds = $students->getCollection()->modelKeys();
         $paceSummaries = $assigner->summariesFor($studentIds);
         $currentCategoryIds = $students->getCollection()->map(fn (User $student) => $student->categoryProgress->first()?->category_id)
@@ -76,6 +77,7 @@ class AdminStudentController extends Controller
                 'name' => $student->name,
                 'email' => $student->email,
                 'who_invited' => $student->who_invited,
+                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role] : null,
                 'pseudocode' => $student->pseudocode,
                 'pace_group' => $student->pace_group,
                 'weekly_target' => $student->paceGroup?->weekly_target ?? 0,
@@ -94,6 +96,7 @@ class AdminStudentController extends Controller
             'students' => $students,
             'categories' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'is_active', 'deleted_at']),
             'pace_groups' => app(AdminPaceGroupController::class)->options(),
+            'referrers' => User::query()->whereIn('role', ['admin', 'member'])->where('is_active', true)->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no']),
         ]);
     }
 
@@ -164,6 +167,7 @@ class AdminStudentController extends Controller
                 'real_name' => $student->name,
                 'email' => $student->email,
                 'who_invited' => $student->who_invited,
+                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role, 'serial_no' => $student->referredByMember->serial_no] : null,
                 'country' => $student->country, 'address' => $student->address, 'phone_country_code' => $student->phone_country_code, 'phone_number' => $student->phone_number,
                 'personal_information' => ['real_name' => $student->name, 'email' => $student->email, 'country'=>$student->country, 'address'=>$student->address, 'phone_country_code'=>$student->phone_country_code, 'phone_number'=>$student->phone_number],
                 'pseudocode' => $student->pseudocode,
@@ -178,6 +182,7 @@ class AdminStudentController extends Controller
                 'learning_history' => $history,
             ],
             'pace_groups' => app(AdminPaceGroupController::class)->options(),
+            'referrers' => User::query()->whereIn('role', ['admin', 'member'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no']),
         ]);
     }
 

@@ -28,6 +28,7 @@ class AdminTransferAnalysisController extends Controller
             'date_from' => ['nullable', 'date_format:Y-m-d'],
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx'],
         ]);
         $this->validateDateRange($filters);
@@ -69,7 +70,7 @@ class AdminTransferAnalysisController extends Controller
                 ['key' => 'transferred_to_category', 'label' => 'Transferred to'], ['key' => 'transferred_at', 'label' => 'Transfer date', 'type' => 'date'],
             ], $rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
         }
-        $rows = $rowsQuery->paginate(25)->withQueryString();
+        $rows = $rowsQuery->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
         $categories = Category::query()->where('is_active', true)->orderBy('sort_order')->orderBy('id')->get(['id', 'name']);
         $lessons = empty($filters['category_id']) ? collect() : DB::table('lessons')

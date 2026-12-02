@@ -12,6 +12,33 @@ use RuntimeException;
 
 class StudentSubtitleController extends Controller
 {
+    public function memberPreviewTracks(Request $request, Lesson $lesson)
+    {
+        $this->authorizeMemberPreview($request, $lesson);
+        $tracks = [];
+        foreach (LessonSubtitleTrack::query()->where('lesson_id', $lesson->id)->where('approval_status', 'approved')
+            ->where('student_enabled', true)->whereNotNull('final_path')->orderBy('id')->get() as $track) {
+            if (!is_string($track->final_path) || !Storage::disk('local')->exists($track->final_path)) continue;
+            $tracks[] = ['language' => $track->language, 'label' => $track->label,
+                'url' => url('/api/member/lessons/'.$lesson->id.'/subtitle-tracks/'.$track->id), 'default' => $track->is_default];
+        }
+        return response()->json(['lesson_id' => $lesson->id, 'tracks' => $tracks], 200, ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function memberPreviewTrack(Request $request, Lesson $lesson, LessonSubtitleTrack $track, SubtitleSrtCueService $cues)
+    {
+        $this->authorizeMemberPreview($request, $lesson);
+        abort_unless($track->lesson_id === $lesson->id && $track->approval_status === 'approved'
+            && $track->student_enabled && is_string($track->final_path), 404);
+        abort_unless(Storage::disk('local')->exists($track->final_path), 404);
+        try { $parsed = $cues->parse(Storage::disk('local')->get($track->final_path)); }
+        catch (RuntimeException) { abort(404, 'The approved subtitle track is unavailable.'); }
+        return response($this->renderWebVtt($parsed), 200, [
+            'Content-Type' => 'text/vtt; charset=UTF-8', 'Content-Disposition' => 'inline; filename="lesson-'.$lesson->id.'-'.$track->language.'.vtt"',
+            'Cache-Control' => 'private, no-store, no-cache, must-revalidate', 'X-Content-Type-Options' => 'nosniff', 'Cross-Origin-Resource-Policy' => 'same-origin',
+        ]);
+    }
+
     public function index(Request $request, Lesson $lesson)
     {
         $this->authorizeLesson($request, $lesson);
@@ -68,6 +95,13 @@ class StudentSubtitleController extends Controller
     {
         abort_unless($request->user()?->role === 'student', 403);
         abort_unless(StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id), 404);
+    }
+
+    private function authorizeMemberPreview(Request $request, Lesson $lesson): void
+    {
+        abort_unless($request->user()?->role === 'member', 403);
+        abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
+            && StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id), 404);
     }
 
     private function renderWebVtt(array $cues): string

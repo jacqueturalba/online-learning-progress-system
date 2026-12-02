@@ -17,6 +17,10 @@ class EnsureUserHasRole
             $allowed = false;
         }
         abort_unless($allowed, 403);
+        if ($request->user()->must_change_password && $request->path() !== 'api/profile/first-password') {
+            if ($request->expectsJson()) return response()->json(['message' => 'Change your temporary password before continuing.', 'must_change_password' => true], 423);
+            return redirect('/change-password');
+        }
         return $next($request);
     }
 }

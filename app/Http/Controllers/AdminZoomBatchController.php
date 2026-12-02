@@ -26,7 +26,7 @@ class AdminZoomBatchController extends Controller
     {
         $batches = ZoomBatch::query()->withCount(['memberships as enrolled_count' => fn ($q) => $q->where('status', 'active')])
             ->with(['zoomSessions' => fn ($q) => $q->whereNotNull('zoom_meeting_id')->orderByDesc('id')])
-            ->orderByDesc('created_at')->paginate(25)->withQueryString();
+            ->orderByDesc('created_at')->paginate(\App\Support\AdminPageSize::from($request))->withQueryString();
         $batches->getCollection()->transform(fn (ZoomBatch $batch) => $this->batchSummary($batch));
         return response()->json(['batches' => $batches,
             'batch_choices' => ZoomBatch::query()->orderBy('name')->get(['id', 'name', 'status'])]);
@@ -46,8 +46,8 @@ class AdminZoomBatchController extends Controller
 
     public function show(Request $request, ZoomBatch $batch)
     {
-        $filters = $request->validate(['page' => ['nullable', 'integer', 'min:1']]);
-        return response()->json(['batch' => $this->details($batch, (int) ($filters['page'] ?? 1))]);
+        $filters = $request->validate(['page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])]]);
+        return response()->json(['batch' => $this->details($batch, (int) ($filters['page'] ?? 1), (int) ($filters['per_page'] ?? 25))]);
     }
 
     public function startMeeting(Request $request, ZoomBatch $batch, ZoomApiService $zoom)
@@ -492,9 +492,9 @@ class AdminZoomBatchController extends Controller
             'enrolled_count' => $batch->enrolled_count, 'session' => $session ? $this->sessionSummary($session) : null];
     }
 
-    private function details(ZoomBatch $batch, int $page = 1): array
+    private function details(ZoomBatch $batch, int $page = 1, int $perPage = 25): array
     {
-        $members = $batch->memberships()->where('status', 'active')->with('student:id,name,email,pseudocode')->orderBy('joined_at')->paginate(25, ['*'], 'page', $page)->withQueryString();
+        $members = $batch->memberships()->where('status', 'active')->with('student:id,name,email,pseudocode')->orderBy('joined_at')->paginate($perPage, ['*'], 'page', $page)->withQueryString();
         $batch->load(['zoomSessions' => fn ($q) => $q->whereNotNull('zoom_meeting_id')->orderByDesc('id')]);
         $session = $batch->zoomSessions->first();
         $members->getCollection()->transform(function ($membership) use ($session): array {

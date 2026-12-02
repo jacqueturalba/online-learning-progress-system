@@ -8,11 +8,13 @@ use App\Models\StudentCategoryProgress;
 use App\Models\StudentLessonProgress;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Http\Request;
 
 class AdminDashboardController extends Controller
 {
-    public function __invoke()
+    public function __invoke(Request $request)
     {
+        $perPage = \App\Support\AdminPageSize::from($request);
         $activeSince = now()->subDays(30);
 
         $students = User::query()->where('role', 'student');
@@ -33,7 +35,7 @@ class AdminDashboardController extends Controller
             'transfer_eligible_students' => StudentCategoryProgress::query()->whereNotNull('completed_at')
                 ->whereHas('category', fn ($query) => $query->where('is_active', true)->whereNull('deleted_at'))
                 ->distinct('student_id')->count('student_id'),
-            'students_by_category' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->paginate(25)->withQueryString()
+            'students_by_category' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->paginate($perPage)->withQueryString()
                 ->through(fn (Category $category) => [
                     'id' => $category->id,
                     'name' => $category->name,

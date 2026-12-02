@@ -8,7 +8,7 @@ type Category = {
 };
 
 const categories = ref<Category[]>([]), loading = ref(false), saving = ref(false), error = ref(''), notice = ref('');
-const page = ref(1), lastPage = ref(1), total = ref(0);
+const page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25);
 const maxSortOrder = ref(0);
 const editingId = ref<number | null>(null);
 const form = ref({ name: '', description: '', sort_order: 1, is_active: true, enable_first_lesson_access: false, unlock_all_lessons: false });
@@ -25,10 +25,10 @@ async function loadCategories(targetPage = page.value) {
   loading.value = true;
   error.value = '';
   try {
-    const response = await fetch(`/api/admin/categories?page=${targetPage}`, { credentials: 'same-origin', headers: headers() });
+    const response = await fetch(`/api/admin/categories?page=${targetPage}&per_page=${perPage.value}`, { credentials: 'same-origin', headers: headers() });
     const body = await response.json();
     if (!response.ok) throw new Error(body.message || 'Categories could not be loaded.');
-    categories.value = body.categories.data; page.value = body.categories.current_page; lastPage.value = body.categories.last_page; total.value = body.categories.total; maxSortOrder.value = body.max_sort_order;
+    categories.value = body.categories.data; page.value = body.categories.current_page; lastPage.value = body.categories.last_page; total.value = body.categories.total; perPage.value = body.categories.per_page || perPage.value; maxSortOrder.value = body.max_sort_order;
   } catch (caught) {
     error.value = (caught as Error).message;
   } finally {
@@ -161,7 +161,7 @@ onMounted(() => {
           <div class="managed-category-actions"><button v-if="category.deleted_at" class="category-action restore" :aria-label="`Restore ${category.name}`" @click="restoreCategory(category)"><RotateCcw :size="15" /><span>Restore</span></button><template v-else><button class="category-action" :aria-label="`Edit ${category.name}`" @click="startEdit(category)"><Pencil :size="15" /><span>Edit</span></button><button class="category-action archive" :aria-label="`Archive ${category.name}`" @click="archiveCategory(category)"><Archive :size="15" /><span>Archive</span></button></template></div>
         </article>
       </div>
-      <div v-if="lastPage > 1" class="lesson-pagination"><button class="secondary-button" :disabled="page <= 1 || loading" @click="loadCategories(page - 1)">Previous</button><span>Page {{ page }} of {{ lastPage }} · {{ total }} categories</span><button class="secondary-button" :disabled="page >= lastPage || loading" @click="loadCategories(page + 1)">Next</button></div>
+      <div class="lesson-pagination"><span>{{ total }} categories · {{ total ? (page-1)*perPage+1 : 0 }}–{{ Math.min(page*perPage,total) }} shown</span><label>Rows <select v-model.number="perPage" @change="loadCategories(1)"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option><option :value="500">500</option></select></label><button class="secondary-button" :disabled="page <= 1 || loading" @click="loadCategories(page - 1)">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage || loading" @click="loadCategories(page + 1)">Next</button></div>
     </section>
   </div>
 </template>

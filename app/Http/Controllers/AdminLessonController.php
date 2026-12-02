@@ -23,6 +23,7 @@ class AdminLessonController extends Controller
             'search' => ['nullable', 'string', 'max:120'],
             'category_id' => ['nullable', 'integer'],
             'status' => ['nullable', Rule::in(['all', 'published', 'draft', 'archived'])],
+            'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
         $status = $filters['status'] ?? 'all';
         $query = Lesson::withTrashed()->with(['category:id,name'])->withCount('progress');
@@ -34,7 +35,7 @@ class AdminLessonController extends Controller
         $query->when($filters['search'] ?? null, fn ($q, $term) => $q->where('title', 'like', '%'.$term.'%'));
 
         return response()->json([
-            'lessons' => $query->orderBy('category_id')->orderBy('sort_order')->orderBy('id')->paginate(25)->withQueryString()->through(fn ($lesson) => array_merge($lesson->toArray(), ['thumbnail_url' => $lesson->thumbnail_path ? Storage::disk('public')->url($lesson->thumbnail_path) : null])),
+            'lessons' => $query->orderBy('category_id')->orderBy('sort_order')->orderBy('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString()->through(fn ($lesson) => array_merge($lesson->toArray(), ['thumbnail_url' => $lesson->thumbnail_path ? Storage::disk('public')->url($lesson->thumbnail_path) : null])),
             'categories' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'deleted_at']),
         ]);
     }

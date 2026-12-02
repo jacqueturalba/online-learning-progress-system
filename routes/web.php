@@ -7,12 +7,22 @@ use Illuminate\Support\Facades\Route;
 /*Route::get('/', fn () => view('app'));*/
 Route::redirect('/', '/login');
 Route::get('/login', fn () => view('app'))->name('login');
-Route::get('/register', fn () => view('app'))->name('register');
+Route::get('/register', function (Illuminate\Http\Request $request) {
+    $code = $request->query('ref');
+    if (is_string($code) && $code !== '') {
+        $referrer = App\Models\User::query()->whereIn('role', ['admin', 'member'])->where('referral_code', $code)->first();
+        if ($referrer) $request->session()->put('registration_referrer_id', $referrer->id);
+        else $request->session()->forget('registration_referrer_id');
+    }
+    return view('app');
+})->name('register');
 Route::get('/reset-password/{token}', fn () => view('app'))->middleware('guest')->name('password.reset');
+Route::get('/change-password', fn () => view('app'))->middleware('auth')->name('password.required-change');
 Route::post('/register', [AuthController::class, 'register'])->middleware(['guest', 'throttle:5,1']);
 Route::post('/login', [AuthController::class, 'login'])->middleware(['guest', 'throttle:5,1']);
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth');
 Route::get('/api/me', [AuthController::class, 'me'])->middleware('auth');
+Route::put('/api/profile/first-password', [AuthController::class, 'updateRequiredPassword'])->middleware(['auth', 'throttle:5,1']);
 Route::get('/api/branding', [App\Http\Controllers\BrandingController::class, 'show']);
 Route::put('/api/profile/password', [AuthController::class, 'updatePassword'])->middleware(['auth', 'role:student', 'throttle:5,1']);
 Route::put('/api/profile/contact', [AuthController::class, 'updateContact'])->middleware(['auth', 'role:student']);
@@ -37,7 +47,7 @@ Route::put('/api/lessons/{lesson}/realization-questions', [App\Http\Controllers\
 Route::post('/api/lesson-milestone-response', [LearningController::class, 'submitMilestoneResponse'])->middleware(['auth', 'role:student', 'throttle:5,1']);
 Route::prefix('/admin')->middleware(['auth', 'role:admin'])->group(function () {
     Route::get('/{section?}', fn () => view('app'))
-        ->whereIn('section', ['dashboard', 'students', 'categories', 'lessons', 'zoom', 'progress', 'realizations', 'reports', 'settings'])
+        ->whereIn('section', ['dashboard', 'students', 'users', 'accounts', 'categories', 'lessons', 'zoom', 'progress', 'realizations', 'reports', 'settings'])
         ->name('admin.section');
 });
 Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function () {
@@ -89,6 +99,15 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::get('/whisperx-alignments/{operation}/srt', [App\Http\Controllers\AdminWhisperxAlignmentController::class, 'srt']);
     Route::get('/dashboard', App\Http\Controllers\AdminDashboardController::class);
     Route::get('/students', [App\Http\Controllers\AdminStudentController::class, 'index']);
+    Route::get('/referrers', [App\Http\Controllers\AdminReferralController::class, 'referrers']);
+    Route::put('/students/{student}/referrer', [App\Http\Controllers\AdminReferralController::class, 'assign'])->whereNumber('student');
+    Route::put('/students/referrers/bulk', [App\Http\Controllers\AdminReferralController::class, 'bulkAssign']);
+    Route::get('/accounts', [App\Http\Controllers\AdminReferralController::class, 'accounts']);
+    Route::post('/accounts/{account}/password/reset', [App\Http\Controllers\AdminReferralController::class, 'resetAccountPassword'])->whereNumber('account');
+    Route::get('/referral-report', [App\Http\Controllers\AdminReferralController::class, 'report']);
+    Route::get('/users/bulk/template', [App\Http\Controllers\AdminBulkUserController::class, 'template']);
+    Route::post('/users/bulk/preview', [App\Http\Controllers\AdminBulkUserController::class, 'preview']);
+    Route::post('/users/bulk/confirm', [App\Http\Controllers\AdminBulkUserController::class, 'confirm']);
     Route::get('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'show']);
     Route::put('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'update']);
     Route::patch('/students/{student}/archive', [App\Http\Controllers\AdminStudentController::class, 'archive']);
@@ -149,6 +168,24 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::post('/lessons/{lesson}/restore', [App\Http\Controllers\AdminLessonController::class, 'restore']);
     Route::patch('/lessons/{lesson}/move', [App\Http\Controllers\AdminLessonController::class, 'move']);
     Route::apiResource('lessons', App\Http\Controllers\AdminLessonController::class)->only(['index', 'store', 'update', 'destroy']);
+});
+
+Route::prefix('/member')->middleware(['auth', 'role:member'])->group(function (): void {
+    Route::get('/{section?}', fn () => view('app'))
+        ->whereIn('section', ['dashboard', 'realizations', 'reports', 'student-view'])
+        ->name('member.section');
+});
+Route::prefix('/api/member')->middleware(['auth', 'role:member'])->group(function (): void {
+    Route::get('/dashboard', [App\Http\Controllers\MemberPortalController::class, 'dashboard']);
+    Route::get('/student-view', [App\Http\Controllers\LearningController::class, 'memberStudentView']);
+    Route::get('/students/{student}', [App\Http\Controllers\MemberPortalController::class, 'studentContext'])->whereNumber('student');
+    Route::get('/reports', [App\Http\Controllers\MemberReportController::class, '__invoke']);
+    Route::get('/referral-report', [App\Http\Controllers\AdminReferralController::class, 'report']);
+    Route::get('/realizations', [App\Http\Controllers\AdminRealizationController::class, '__invoke']);
+    Route::post('/lessons/{lesson}/preview-session', [App\Http\Controllers\LearningController::class, 'startMemberPreview'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/video', [App\Http\Controllers\LearningController::class, 'memberPreviewVideo'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/subtitles', [App\Http\Controllers\StudentSubtitleController::class, 'memberPreviewTracks'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/subtitle-tracks/{track}', [App\Http\Controllers\StudentSubtitleController::class, 'memberPreviewTrack'])->whereNumber('lesson')->whereNumber('track');
 });
 Route::prefix('/api/admin/zoom')->middleware(['auth', 'role:super_admin'])->group(function () {
     Route::post('/credentials', [App\Http\Controllers\AdminZoomController::class, 'saveCredentials']);

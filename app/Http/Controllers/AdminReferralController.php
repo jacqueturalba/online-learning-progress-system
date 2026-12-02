@@ -1,0 +1,140 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\User;
+use App\Services\ReportXlsxExporter;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+
+class AdminReferralController extends Controller
+{
+    private const PAGE_SIZES = [25, 50, 100, 500];
+
+    public function referrers()
+    {
+        return response()->json(['referrers' => User::query()->whereIn('role', ['admin', 'member'])->where('is_active', true)
+            ->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no'])]);
+    }
+
+    public function assign(Request $request, User $student)
+    {
+        abort_unless($student->role === 'student', 404);
+        $data = $request->validate(['referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))]]);
+        return DB::transaction(function () use ($request, $student, $data) {
+            $student = User::query()->lockForUpdate()->findOrFail($student->id);
+            $nextId = $data['referrer_id'] ?? null;
+            if ((int) $student->referred_by_member_id === (int) $nextId) return response()->json(['message' => 'This student already has that referrer.', 'student' => $this->referralData($student)], 422);
+            $old = $student->referredByMember()->first();
+            $next = $nextId ? User::query()->whereKey($nextId)->whereIn('role', ['admin', 'member'])->firstOrFail() : null;
+            $student->forceFill(['referred_by_member_id' => $next?->id])->save();
+            $this->auditReferral($request, $student, $old, $next, 'student.referrer.changed');
+            return response()->json(['message' => 'Student referrer updated.', 'student' => $this->referralData($student->fresh())]);
+        });
+    }
+
+    public function bulkAssign(Request $request)
+    {
+        $data = $request->validate([
+            'student_ids' => ['required', 'array', 'min:1', 'max:500'], 'student_ids.*' => ['required', 'integer', 'distinct'],
+            'referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))],
+        ]);
+        return DB::transaction(function () use ($request, $data) {
+            $students = User::query()->whereIn('id', $data['student_ids'])->where('role', 'student')->orderBy('id')->lockForUpdate()->get();
+            if ($students->count() !== count($data['student_ids'])) throw ValidationException::withMessages(['student_ids' => 'One or more selected accounts are no longer Students. No changes were made.']);
+            $next = isset($data['referrer_id']) ? User::query()->whereKey($data['referrer_id'])->whereIn('role', ['admin', 'member'])->firstOrFail() : null;
+            $changed = [];
+            foreach ($students as $student) {
+                $oldId = $student->referred_by_member_id;
+                if ((int) $oldId === (int) $next?->id) continue;
+                $old = $oldId ? User::query()->find($oldId) : null;
+                $student->forceFill(['referred_by_member_id' => $next?->id])->save();
+                $this->auditReferral($request, $student, $old, $next, 'student.referrer.changed');
+                $changed[] = ['id' => $student->id, 'name' => $student->name, 'previous_referrer' => $old?->name, 'new_referrer' => $next?->name];
+            }
+            return response()->json(['message' => count($changed).' student referrer assignment(s) updated.', 'changed_count' => count($changed), 'unchanged_count' => $students->count() - count($changed), 'changed' => $changed]);
+        });
+    }
+
+    public function report(Request $request)
+    {
+        $actor = $request->user();
+        $data = $request->validate(['referrer_id' => ['nullable', 'string', 'max:32', function ($attribute, $value, $fail): void {
+            if ($value === 'none') return;
+            if (! ctype_digit((string) $value) || ! User::query()->whereKey($value)->whereIn('role', ['admin', 'member'])->exists()) $fail('Choose a valid Admin or Member referrer.');
+        }], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)], 'format' => ['nullable', 'in:xlsx']]);
+        $memberMode = $actor->role === 'member';
+        if ($memberMode && ! empty($data['referrer_id']) && $data['referrer_id'] !== (string) $actor->id) abort(403, 'Members can only view their own referrals.');
+        $categoryName = DB::table('student_category_progress as scp')->join('categories as c', 'c.id', '=', 'scp.category_id')
+            ->whereColumn('scp.student_id', 'users.id')->orderByDesc('scp.updated_at')->orderByDesc('scp.id')->select('c.name')->limit(1);
+        $query = User::query()->where('role', 'student')->with('referredByMember:id,name,role,serial_no')->addSelect(['current_category_name' => $categoryName]);
+        if ($memberMode) $query->where('referred_by_member_id', $actor->id);
+        elseif (($data['referrer_id'] ?? '') === 'none') $query->whereNull('referred_by_member_id');
+        elseif (! empty($data['referrer_id'])) $query->where('referred_by_member_id', (int) $data['referrer_id']);
+        if ($search = trim($data['search'] ?? '')) $query->where(fn (Builder $q) => $q->where('name', 'like', '%'.$search.'%')->orWhere('email', 'like', '%'.$search.'%')->orWhere('phone_number', 'like', '%'.$search.'%')->orWhere('address', 'like', '%'.$search.'%'));
+        $categoryExpression = "COALESCE((SELECT c.name FROM student_category_progress scp JOIN categories c ON c.id = scp.category_id WHERE scp.student_id = users.id ORDER BY scp.updated_at DESC, scp.id DESC LIMIT 1), 'Not categorized')";
+        $matchingIds = (clone $query)->reorder()->select('users.id');
+        $categoryCounts = DB::table('users as report_students')->whereIn('report_students.id', $matchingIds)
+            ->selectRaw("COALESCE((SELECT c.name FROM student_category_progress scp JOIN categories c ON c.id = scp.category_id WHERE scp.student_id = report_students.id ORDER BY scp.updated_at DESC, scp.id DESC LIMIT 1), 'Not categorized') as category_name")
+            ->selectRaw('COUNT(*) as students')->groupBy('category_name')->get()->map(fn ($row) => ['category' => $row->category_name, 'students' => (int) $row->students])->values();
+        if (($data['format'] ?? null) === 'xlsx') {
+            $rows = (clone $query)->orderBy('name')->orderBy('id')->get()->map(fn (User $student) => ['name' => $student->name,
+                'phone' => trim(($student->phone_country_code ?? '').' '.($student->phone_number ?? '')) ?: 'Not provided', 'email' => $student->email ?: 'Not provided',
+                'address' => $student->address ?: 'Not provided', 'category' => $student->current_category_name ?: 'Not categorized', 'referrer_name' => $student->referredByMember?->name ?? 'Unassigned']);
+            return app(ReportXlsxExporter::class)->download('guide-referrals.xlsx', 'Guide Referral Report', [
+            ['key' => 'name', 'label' => 'Student'], ['key' => 'phone', 'label' => 'Phone'], ['key' => 'email', 'label' => 'Email'], ['key' => 'address', 'label' => 'Address'], ['key' => 'category', 'label' => 'Student category'], ['key' => 'referrer_name', 'label' => 'Guide / Referrer'],
+            ], $rows);
+        }
+        $referrers = $memberMode ? [] : User::query()->whereIn('role', ['admin', 'member'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role']);
+        $page = $query->orderBy('name')->orderBy('id')->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
+        $rows = $page->getCollection()->map(fn (User $student) => ['id' => $student->id, 'name' => $student->name, 'phone_country_code' => $student->phone_country_code, 'phone_number' => $student->phone_number,
+            'email' => $student->email, 'address' => $student->address, 'category' => $student->current_category_name,
+            'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role] : null])->values();
+        return response()->json(['summary' => ['total_students' => $page->total(), 'categories' => $categoryCounts],
+            'rows' => $rows->map(fn ($row) => $row + ['phone' => trim(($row['phone_country_code'] ?? '').' '.($row['phone_number'] ?? '')) ?: null, 'referrer_name' => $row['referrer']['name'] ?? null]),
+            'pagination' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage(), 'from' => $page->firstItem(), 'to' => $page->lastItem()],
+            'filters' => ['referrers' => $referrers, 'referrer_id' => $memberMode ? (string) $actor->id : ($data['referrer_id'] ?? '')]]);
+    }
+
+    public function accounts(Request $request)
+    {
+        $data = $request->validate(['role' => ['required', Rule::in(['admin', 'member'])], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)]]);
+        $query = User::query()->where('role', $data['role'])->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%')->orWhere('email', 'like', '%'.trim($data['search']).'%')->orWhere('serial_no', 'like', '%'.trim($data['search']).'%')))->orderBy('name')->orderBy('id');
+        $page = $query->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
+        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
+        return response()->json(['accounts' => $page, 'password_reset_enabled' => filled(config('bulk_users.default_password'))]);
+    }
+
+    public function resetAccountPassword(Request $request, User $account)
+    {
+        abort_unless(in_array($account->role, ['admin', 'member'], true), 404);
+        abort_unless($request->user()->role === 'super_admin' || ($request->user()->role === 'admin' && $account->role === 'member'), 403);
+        if (! filled(config('bulk_users.default_password'))) throw ValidationException::withMessages(['configuration' => 'Password reset is unavailable until BULK_USER_DEFAULT_PASSWORD is configured.']);
+        DB::transaction(function () use ($request, $account): void {
+            $account->forceFill(['password' => Hash::make((string) config('bulk_users.default_password')), 'must_change_password' => true, 'remember_token' => Str::random(60)])->save();
+            DB::table('administrative_audits')->insert(['actor_user_id' => $request->user()->id, 'subject_user_id' => $account->id,
+                'action' => 'account.password.reset', 'subject_name' => $account->name, 'subject_email' => $account->email,
+                'metadata' => json_encode(['role' => $account->role]), 'created_at' => now()]);
+        });
+        return response()->json(['message' => 'Password reset. The account holder must choose a new password at next sign in.']);
+    }
+
+    private function referralData(User $student): array
+    {
+        $referrer = $student->referredByMember;
+        return ['id' => $student->id, 'name' => $student->name, 'referrer' => $referrer ? ['id' => $referrer->id, 'name' => $referrer->name, 'role' => $referrer->role, 'serial_no' => $referrer->serial_no] : null];
+    }
+
+    private function auditReferral(Request $request, User $student, ?User $old, ?User $next, string $action): void
+    {
+        DB::table('administrative_audits')->insert(['actor_user_id' => $request->user()->id, 'subject_user_id' => $student->id,
+            'action' => $action, 'previous_referrer_id' => $old?->id, 'new_referrer_id' => $next?->id,
+            'subject_name' => $student->name, 'subject_email' => $student->email,
+            'previous_referrer_name' => $old?->name, 'new_referrer_name' => $next?->name, 'created_at' => now()]);
+    }
+}

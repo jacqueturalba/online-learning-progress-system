@@ -8,7 +8,7 @@ type StudentRow = { id: number; name: string; pseudocode: string; zoom_assignmen
 const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content || '';
 const credentialsConfigured = ref(false), credentialsUpdatedAt = ref<string | null>(null);
 const students = ref<StudentRow[]>([]);
-const search = ref(''), status = ref('all'), page = ref(1), lastPage = ref(1), total = ref(0);
+const search = ref(''), status = ref('all'), page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25);
 const loading = ref(false), savingCredentials = ref(false), error = ref(''), notice = ref('');
 const testingConnection = ref(false);
 const refreshingToken = ref(false);
@@ -23,7 +23,7 @@ async function readResponse(response: Response) {
 async function load() {
   loading.value = true; error.value = '';
   try {
-    const query = new URLSearchParams({ page: String(page.value), status: status.value });
+    const query = new URLSearchParams({ page: String(page.value), per_page: String(perPage.value), status: status.value });
     if (search.value.trim()) query.set('search', search.value.trim());
     const response = await fetch(`/api/admin/zoom?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     const data = await readResponse(response);
@@ -33,6 +33,7 @@ async function load() {
     total.value = data.students.total;
     page.value = data.students.current_page;
     lastPage.value = data.students.last_page;
+    perPage.value = data.students.per_page || perPage.value;
   } catch (caught) { error.value = (caught as Error).message; }
   finally { loading.value = false; }
 }
@@ -119,7 +120,7 @@ onMounted(() => { void load(); });
           <div v-else class="zoom-assignment-card-actions"><span class="category-state archived">No active batch</span><span v-if="student.zoom_assignment?.zoom_url">Legacy manual link retained</span></div>
         </article>
       </div>
-      <div v-if="lastPage > 1" class="lesson-pagination"><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
+      <div class="lesson-pagination"><span>{{ total }} students</span><label>Rows <select v-model.number="perPage" @change="page=1;load()"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option><option :value="500">500</option></select></label><button class="secondary-button" :disabled="page <= 1" @click="page--; load()">Previous</button><span>Page {{ page }} of {{ lastPage }}</span><button class="secondary-button" :disabled="page >= lastPage" @click="page++; load()">Next</button></div>
     </details>
   </div>
 </template>
