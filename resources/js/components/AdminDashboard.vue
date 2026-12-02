@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ChartNoAxesColumnIncreasing, Check, ChevronRight, CirclePlay, Clock3, FileText, UsersRound } from '@lucide/vue';
+import ReferralInviteCard from './ReferralInviteCard.vue';
 
 type DashboardData = {
+  referral: { serial_no: string | null; referral_url: string } | null;
   total_students: number;
   active_students: number;
   total_lessons: number;
@@ -31,6 +33,7 @@ function formatActivityDate(date: string) {
   <div v-if="loading" class="dashboard-message" role="status">Loading operational summaries…</div>
   <div v-else-if="error" class="dashboard-message dashboard-error" role="alert">Unable to load dashboard data: {{ error }}</div>
   <div v-else-if="dashboard" class="admin-dashboard">
+    <ReferralInviteCard v-if="dashboard.referral" :referral-url="dashboard.referral.referral_url" :serial-no="dashboard.referral.serial_no" account-label="Admin" />
     <section class="dashboard-metrics" aria-label="Operational summaries">
       <article class="dashboard-metric">
         <span class="dashboard-metric-icon blue"><UsersRound :size="19" /></span>

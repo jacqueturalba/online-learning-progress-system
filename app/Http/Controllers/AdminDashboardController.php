@@ -26,7 +26,14 @@ class AdminDashboardController extends Controller
             ->groupBy('lessons.category_id')
             ->pluck('students_count', 'category_id');
 
+        $account = $request->user();
+        $referral = $account->role === 'admin' && filled($account->referral_code) ? [
+            'serial_no' => $account->serial_no,
+            'referral_url' => url('/register?ref='.rawurlencode($account->referral_code)),
+        ] : null;
+
         return response()->json([
+            'referral' => $referral,
             'total_students' => (clone $students)->count(),
             'active_students' => (clone $students)->whereHas('lessonProgress', fn ($query) => $query->where('last_watched_at', '>=', $activeSince))->count(),
             'total_lessons' => Lesson::count(),

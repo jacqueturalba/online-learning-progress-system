@@ -8,37 +8,80 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
 use Illuminate\Validation\Rules\Password as PasswordRule;
 
 class AuthController extends Controller
 {
     public function register(Request $request)
     {
-        $data = $request->validate(['name' => ['required', 'string', 'max:120'], 'email' => ['required', 'email', 'max:255', 'unique:users'], 'password' => ['required', 'confirmed', PasswordRule::defaults()], 'country'=>['required','string','max:100'], 'address'=>['required','string','max:500'], 'phone_country_code'=>['required','regex:/^\+[1-9][0-9]{0,3}$/'], 'phone_number'=>['required','regex:/^[0-9 ()-]{4,24}$/'], 'who_invited'=>['required','string','max:191']]);
-        $referrerId = $request->session()->pull('registration_referrer_id');
-        $referrer = $referrerId ? User::query()->whereKey($referrerId)->whereIn('role', ['admin', 'member'])->first() : null;
-        $user = User::create([...$data, 'role' => 'student']);
-        if ($referrer) $user->forceFill(['referred_by_member_id' => $referrer->id])->save();
+        // A timed-out registration may be retried in the same authenticated session.
+        // Return only the current session's user; never authenticate by submitted email.
+        if (Auth::check()) {
+            return response()->json($this->authenticatedPayload(Auth::user()) + ['already_authenticated' => true]);
+        }
+
+        $data = $request->validate(['name' => ['required', 'string', 'max:120'], 'email' => ['required', 'email', 'max:255'], 'password' => ['required', 'confirmed', PasswordRule::defaults()], 'country'=>['required','string','max:100'], 'address'=>['required','string','max:500'], 'phone_country_code'=>['required','regex:/^\+[1-9][0-9]{0,3}$/'], 'phone_number'=>['required','regex:/^[0-9 ()-]{4,24}$/'], 'who_invited'=>['required','string','max:191']]);
+        if (User::query()->where('email', $data['email'])->exists()) return $this->registrationConflict();
+
+        try {
+            $user = DB::transaction(function () use ($request, $data): User {
+                $referrerId = $request->session()->get('registration_referrer_id');
+                $referrer = $referrerId ? User::query()->whereKey($referrerId)->whereIn('role', ['admin', 'member'])->first() : null;
+                $user = User::create([...$data, 'role' => 'student']);
+                if ($referrer) $user->forceFill(['referred_by_member_id' => $referrer->id])->save();
+                return $user;
+            });
+        } catch (QueryException $exception) {
+            // The database unique index remains authoritative for concurrent requests.
+            if (User::query()->where('email', $data['email'])->exists()) return $this->registrationConflict();
+            throw $exception;
+        }
+
+        $request->session()->forget('registration_referrer_id');
         Auth::login($user, true);
         $request->session()->regenerate();
-        return response()->json(['user' => $user->only('id', 'name', 'email', 'role')], 201);
+        return response()->json($this->authenticatedPayload($user), 201);
+    }
+
+    private function registrationConflict()
+    {
+        return response()->json([
+            'message' => 'This email already has an account. Sign in or reset its password to continue; this request did not sign in to that account.',
+            'recovery_url' => '/login',
+        ], 409);
+    }
+
+    private function authenticatedPayload(User $user): array
+    {
+        $dashboard = match ($user->role) {
+            'student' => '/',
+            'member' => '/member/dashboard',
+            'admin', 'super_admin' => '/admin/dashboard',
+            default => '/login',
+        };
+        return ['user' => $user->only('id', 'name', 'email', 'role', 'must_change_password'), 'redirect' => $dashboard];
     }
 
     public function login(Request $request)
     {
         $data = $request->validate(['email' => ['required', 'string', 'max:255'], 'password' => ['required', 'string']]);
         $identifier = trim($data['email']);
-        $candidate = filter_var($identifier, FILTER_VALIDATE_EMAIL)
-            ? User::query()->where('email', $identifier)->first()
-            : User::query()->where('serial_no', $identifier)->whereIn('role', ['admin', 'member'])->whereNotNull('serial_no')->first();
-        if ($candidate?->role === 'student' && ! $candidate->is_active) {
-            return response()->json(['message' => 'The provided credentials are incorrect.'], 422);
+        if (filter_var($identifier, FILTER_VALIDATE_EMAIL)) {
+            $credentials = [
+                'email' => $identifier,
+                'password' => $data['password'],
+                fn ($query) => $query->where(fn ($accounts) => $accounts->whereIn('role', ['admin', 'super_admin', 'member'])
+                    ->orWhere(fn ($student) => $student->where('role', 'student')->where('is_active', true))),
+            ];
+        } else {
+            $credentials = ['serial_no' => $identifier, 'role' => ['admin', 'member'], 'password' => $data['password']];
         }
-        if (! $candidate || ! Auth::attempt(['email' => $candidate->email, 'password' => $data['password']], $request->boolean('remember'))) {
+        if (! Auth::attempt($credentials, $request->boolean('remember'))) {
             return response()->json(['message' => 'The provided credentials are incorrect.'], 422);
         }
         $request->session()->regenerate();
-        return response()->json(['user' => $request->user()->only('id', 'name', 'email', 'role')]);
+        return response()->json($this->authenticatedPayload($request->user()));
     }
 
     public function logout(Request $request)

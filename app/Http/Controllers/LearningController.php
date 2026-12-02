@@ -29,12 +29,13 @@ class LearningController extends Controller
                 'realizations' => fn ($realizations) => $realizations->where('student_id', $studentId)->orderByDesc('id'),
             ]);
         }])->orderBy('sort_order')->orderBy('id')->get();
-        $categories = $categories->map(function (Category $category) use ($studentId) {
+        $allowedLessonIds = array_fill_keys(StudentLessonAccess::allowedLessonIds($studentId, $categories), true);
+        $categories = $categories->map(function (Category $category) use ($studentId, $allowedLessonIds) {
             $completed = $category->lessons->filter(fn ($lesson) => $lesson->progress->contains('is_completed', true))->count();
-            $lessons = $category->lessons->map(function ($lesson) use ($studentId) {
+            $lessons = $category->lessons->map(function ($lesson) use ($studentId, $allowedLessonIds) {
                 $progress = $lesson->progress->first();
                 $hasRealization = $lesson->realizations->isNotEmpty();
-                $isUnlocked = StudentLessonAccess::allows($studentId, $lesson->id);
+                $isUnlocked = isset($allowedLessonIds[$lesson->id]);
 
                 return [
                 'id' => $lesson->id,
