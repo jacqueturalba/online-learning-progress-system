@@ -42,7 +42,7 @@ const adminNavigation = [
   { section: 'accounts', label: 'Admin and Member accounts', icon: UsersRound, description: 'Search accounts, copy referral links, and manage password resets.' },
   { section: 'categories', label: 'Categories', icon: FolderTree, description: 'The protected category management API is ready for its admin interface.' },
   { section: 'lessons', label: 'Lessons', icon: CirclePlay, description: 'Manage video lessons, publishing, and category order.' },
-  { section: 'zoom', label: 'Zoom', icon: Video, description: 'Configure Zoom integration and manage student links.' },
+  { section: 'zoom', label: 'Batch and Zoom', icon: Video, description: 'Configure Zoom integration and manage student links.' },
   { section: 'progress', label: 'Progress', icon: ChartNoAxesColumnIncreasing, description: 'Review verified student learning activity and history.' },
   { section: 'realizations', label: 'Realizations', icon: ClipboardCheck, description: 'Review student lesson realizations and learning context.' },
   { section: 'reports', label: 'Reports', icon: FileText, description: 'Review lesson completion, category progress, realizations, and transfers.' },
