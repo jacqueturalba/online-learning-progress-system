@@ -9,6 +9,7 @@ use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\UploadedFile;
 
@@ -249,6 +250,47 @@ it('does not grant watch time or completion for an arbitrary seek or duration cl
     $this->travel(10)->seconds();
     $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 100, 'is_playing' => false])
         ->assertOk()->assertJsonPath('progress.is_completed', false);
+});
+
+it('synchronizes progress idempotently and stores offline intervals as unverified metadata only', function () {
+    $category = makeCategory();
+    $lesson = makeLesson($category, duration: 100);
+    $student = makeStudent();
+    $payload = ['position_seconds' => 90, 'is_playing' => false, 'sync' => [
+        'update_id' => 'update-a-1', 'playback_session_id' => 'tab-a', 'sequence' => 1, 'base_revision' => 0,
+        'watched_intervals' => [[0, 70], [50, 100]],
+    ]];
+
+    $first = $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", $payload)
+        ->assertOk()->assertJsonPath('sync.status', 'accepted')->assertJsonPath('sync.watched_intervals_verified', false)
+        ->assertJsonPath('progress.last_position_seconds', 90)->assertJsonPath('progress.watched_seconds', 0)
+        ->assertJsonPath('progress.is_completed', false);
+    expect($first->json('progress.unverified_watched_intervals'))->toBe([[0, 100]]);
+
+    $this->putJson("/api/lessons/{$lesson->id}/progress", $payload)
+        ->assertOk()->assertJsonPath('sync.status', 'duplicate')->assertJsonPath('progress.watched_seconds', 0);
+    expect(DB::table('lesson_progress_sync_updates')->where('update_id', 'update-a-1')->count())->toBe(1);
+    expect(StudentLessonProgress::firstOrFail()->unverified_watched_intervals)->toBe([[0, 100]]);
+});
+
+it('rejects stale and cross-session updates based on server revisions without changing the resume position', function () {
+    $category = makeCategory();
+    $lesson = makeLesson($category);
+    $student = makeStudent();
+    $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 30, 'is_playing' => false, 'sync' => [
+        'update_id' => 'tab-a-2', 'playback_session_id' => 'tab-a', 'sequence' => 2, 'base_revision' => 0, 'watched_intervals' => [],
+    ]])->assertOk()->assertJsonPath('sync.status', 'accepted')->assertJsonPath('progress.sync_revision', 1);
+
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => false, 'sync' => [
+        'update_id' => 'tab-a-1', 'playback_session_id' => 'tab-a', 'sequence' => 1, 'base_revision' => 0, 'watched_intervals' => [],
+    ]])->assertOk()->assertJsonPath('sync.status', 'stale')->assertJsonPath('sync.position_accepted', false)
+        ->assertJsonPath('progress.last_position_seconds', 30);
+
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 90, 'is_playing' => false, 'sync' => [
+        'update_id' => 'tab-b-1', 'playback_session_id' => 'tab-b', 'sequence' => 1, 'base_revision' => 0, 'watched_intervals' => [],
+    ]])->assertOk()->assertJsonPath('sync.status', 'conflict')->assertJsonPath('sync.position_accepted', false)
+        ->assertJsonPath('progress.last_position_seconds', 30)->assertJsonPath('progress.watched_seconds', 0)
+        ->assertJsonPath('progress.is_completed', false);
 });
 
 it('completes after server-timed playback and keeps one progress record on repeated completion', function () {

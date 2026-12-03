@@ -50,7 +50,7 @@ class LearningController extends Controller
                     'realization_submitted' => $hasRealization,
                     'realization_questions' => $lesson->realizations->first()?->questions,
                     'realization_text' => $lesson->realizations->first()?->realization,
-                    'progress' => $progress ? ['last_position_seconds' => $progress->last_position_seconds, 'watched_seconds' => $progress->watched_seconds, 'progress_percentage' => $progress->progress_percentage, 'is_completed' => $progress->is_completed, 'last_watched_at' => $progress->last_watched_at] : null,
+                    'progress' => $progress ? ['last_position_seconds' => $progress->last_position_seconds, 'watched_seconds' => $progress->watched_seconds, 'progress_percentage' => $progress->progress_percentage, 'is_completed' => $progress->is_completed, 'last_watched_at' => $progress->last_watched_at, 'sync_revision' => (int) ($progress->sync_revision ?? 0)] : null,
                 ];
             });
 
@@ -354,6 +354,15 @@ class LearningController extends Controller
         $data = $request->validate([
             'position_seconds' => ['required', 'integer', 'min:0'],
             'is_playing' => ['required', 'boolean'],
+            'sync' => ['sometimes', 'required', 'array'],
+            'sync.update_id' => ['required_with:sync', 'string', 'max:100'],
+            'sync.playback_session_id' => ['required_with:sync', 'string', 'max:100', 'regex:/^[A-Za-z0-9-]+$/'],
+            'sync.sequence' => ['required_with:sync', 'integer', 'min:1'],
+            'sync.base_revision' => ['required_with:sync', 'integer', 'min:0'],
+            'sync.watched_intervals' => ['sometimes', 'array', 'max:500'],
+            'sync.watched_intervals.*' => ['array', 'size:2'],
+            'sync.watched_intervals.*.0' => ['numeric', 'min:0'],
+            'sync.watched_intervals.*.1' => ['numeric', 'gt:0'],
         ]);
         $duration = $lesson->duration_seconds;
         abort_if(!$duration || $duration < 1, 422, 'Set the lesson duration before recording progress.');
@@ -361,7 +370,18 @@ class LearningController extends Controller
         $now = now();
 
         $newlyCompleted = false;
-        $progress = DB::transaction(function () use ($request, $lesson, $position, $duration, $data, $now, &$newlyCompleted) {
+        $sync = $data['sync'] ?? null;
+        $syncOutcome = 'saved';
+        $progress = DB::transaction(function () use ($request, $lesson, $position, $duration, $data, $sync, $now, &$newlyCompleted, &$syncOutcome) {
+            if ($sync) {
+                $duplicate = DB::table('lesson_progress_sync_updates')->where('update_id', $sync['update_id'])->first();
+                if ($duplicate) {
+                    abort_unless((int) $duplicate->student_id === (int) $request->user()->id && (int) $duplicate->lesson_id === (int) $lesson->id, 409, 'This synchronization ID is already in use.');
+                    $syncOutcome = $duplicate->outcome === 'accepted' ? 'duplicate' : ($duplicate->outcome === 'stale-sequence' ? 'stale' : 'conflict');
+                    return StudentLessonProgress::where('student_id', $request->user()->id)->where('lesson_id', $lesson->id)->firstOrFail();
+                }
+            }
+
             $progress = StudentLessonProgress::where('student_id', $request->user()->id)
                 ->where('lesson_id', $lesson->id)
                 ->lockForUpdate()
@@ -369,6 +389,26 @@ class LearningController extends Controller
 
             if (!$progress) {
                 $progress = new StudentLessonProgress(['student_id' => $request->user()->id, 'lesson_id' => $lesson->id]);
+            }
+
+            if ($sync) {
+                $sameSession = hash_equals((string) ($progress->last_sync_session_id ?? ''), (string) $sync['playback_session_id']);
+                $sequenceIsStale = ($sameSession && (int) $sync['sequence'] <= (int) ($progress->last_sync_sequence ?? 0))
+                    || DB::table('lesson_progress_sync_updates')->where('student_id', $request->user()->id)->where('lesson_id', $lesson->id)
+                        ->where('playback_session_id', $sync['playback_session_id'])->where('sequence', $sync['sequence'])->exists();
+                $revisionConflict = (int) ($progress->sync_revision ?? 0) !== (int) $sync['base_revision'] && !$sameSession;
+                if ($sequenceIsStale || $revisionConflict) {
+                    $this->mergeUnverifiedIntervals($progress, $sync['watched_intervals'] ?? [], $duration);
+                    $progress->save();
+                    DB::table('lesson_progress_sync_updates')->insert([
+                        'update_id' => $sync['update_id'], 'student_id' => $request->user()->id, 'lesson_id' => $lesson->id,
+                        'playback_session_id' => $sync['playback_session_id'], 'sequence' => $sync['sequence'],
+                        'outcome' => $sequenceIsStale ? 'stale-sequence' : 'revision-conflict',
+                        'ack_revision' => (int) ($progress->sync_revision ?? 0), 'created_at' => $now, 'updated_at' => $now,
+                    ]);
+                    $syncOutcome = $sequenceIsStale ? 'stale' : 'conflict';
+                    return $progress->fresh();
+                }
             }
 
             $previousPosition = (int) ($progress->last_position_seconds ?? 0);
@@ -388,6 +428,12 @@ class LearningController extends Controller
             $progress->started_at ??= $now;
             $progress->last_watched_at = $now;
             $progress->is_playing = $data['is_playing'];
+            $progress->sync_revision = (int) ($progress->sync_revision ?? 0) + 1;
+            if ($sync) {
+                $progress->last_sync_session_id = $sync['playback_session_id'];
+                $progress->last_sync_sequence = $sync['sequence'];
+                $this->mergeUnverifiedIntervals($progress, $sync['watched_intervals'] ?? [], $duration);
+            }
 
             $complete = $progress->watched_seconds >= (int) ceil($duration * 0.5);
             if ($complete) {
@@ -397,6 +443,16 @@ class LearningController extends Controller
             }
             $progress->save();
 
+            if ($sync) {
+                DB::table('lesson_progress_sync_updates')->insert([
+                    'update_id' => $sync['update_id'], 'student_id' => $request->user()->id, 'lesson_id' => $lesson->id,
+                    'playback_session_id' => $sync['playback_session_id'], 'sequence' => $sync['sequence'],
+                    'outcome' => 'accepted', 'ack_revision' => (int) $progress->sync_revision,
+                    'created_at' => $now, 'updated_at' => $now,
+                ]);
+                $syncOutcome = 'accepted';
+            }
+
             StudentCategoryProgress::refreshForStudentCategory($request->user()->id, $lesson->category_id);
 
             return $progress->fresh();
@@ -404,7 +460,30 @@ class LearningController extends Controller
 
         if ($newlyCompleted) $paceGroups->recalculateStudent($request->user()->id);
 
-        return response()->json(['progress' => $progress]);
+        return response()->json(['progress' => $progress, 'sync' => $sync ? [
+            'status' => $syncOutcome, 'acknowledged' => true, 'update_id' => $sync['update_id'],
+            'revision' => (int) ($progress->sync_revision ?? 0), 'position_accepted' => in_array($syncOutcome, ['accepted', 'duplicate'], true),
+            'watched_intervals_verified' => false,
+        ] : null]);
+    }
+
+    private function mergeUnverifiedIntervals(StudentLessonProgress $progress, array $incoming, int $duration): void
+    {
+        $intervals = $progress->unverified_watched_intervals ?? [];
+        foreach ($incoming as $interval) {
+            if (!is_array($interval) || count($interval) !== 2 || !is_numeric($interval[0]) || !is_numeric($interval[1])) continue;
+            $start = max(0, min($duration, (int) floor((float) $interval[0])));
+            $end = max(0, min($duration, (int) ceil((float) $interval[1])));
+            if ($end > $start) $intervals[] = [$start, $end];
+        }
+        usort($intervals, fn ($a, $b) => $a[0] <=> $b[0]);
+        $merged = [];
+        foreach ($intervals as $interval) {
+            $last = count($merged) - 1;
+            if ($last >= 0 && $interval[0] <= $merged[$last][1] + 1) $merged[$last][1] = max($merged[$last][1], $interval[1]);
+            else $merged[] = $interval;
+        }
+        $progress->unverified_watched_intervals = array_slice($merged, 0, 1000);
     }
 
     public function students()
