@@ -34,6 +34,7 @@ class AdminReportController extends Controller
             'status' => ['nullable', 'in:all,matched,unmatched'],
         ]);
 
+        $this->constrainBatchDateRange($filters);
         if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) {
             throw ValidationException::withMessages(['date_to' => 'The end date must be on or after the start date.']);
         }
@@ -215,7 +216,7 @@ class AdminReportController extends Controller
 
         return [
             'categories' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'deleted_at']),
-            'batches' => ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at']),
+            'batches' => ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at', 'start_date', 'end_date']),
             'meetings' => $sessions->map(fn (ZoomSession $session) => ['id' => $session->id, 'title' => $session->title, 'batch_id' => $session->zoom_batch_id,
                 'occurrence_dates' => ($filters['report'] ?? null) === 'meeting_attendance'
                     ? $session->attendanceRecords->map(fn ($record) => data_get($record->raw_data, 'occurrence_start_time') ?: $record->joined_at?->toIso8601String())->filter()->unique()->sort()->values()
@@ -245,6 +246,8 @@ class AdminReportController extends Controller
             ->when($filters['occurrence_uuid'] ?? null, fn ($q, $uuid) => $q->where('ar.zoom_meeting_uuid', $uuid))
             ->when(($filters['status'] ?? 'all') === 'matched', fn ($q) => $q->whereIn('ar.match_status', ['matched', 'manually_matched']))
             ->when(($filters['status'] ?? 'all') === 'unmatched', fn ($q) => $q->where('ar.match_status', 'unmatched'))
+            ->when($filters['date_from'] ?? null, fn ($q, $date) => $q->where('ar.joined_at', '>=', Carbon::parse($date, config('app.timezone'))->startOfDay()->utc()))
+            ->when($filters['date_to'] ?? null, fn ($q, $date) => $q->where('ar.joined_at', '<=', Carbon::parse($date, config('app.timezone'))->endOfDay()->utc()))
             ->select([
                 'ar.id', 'ar.zoom_meeting_uuid', 'ar.student_id', 'ar.registrant_id', 'ar.participant_id', 'ar.participant_pseudocode',
                 'ar.participant_name', 'ar.participant_email', 'ar.joined_at', 'ar.left_at', 'ar.duration_seconds', 'ar.match_status', 'ar.matching_method', 'ar.raw_data',
@@ -416,5 +419,18 @@ class AdminReportController extends Controller
         if (isset($filters['date_to'])) {
             $query->where($column, '<', Carbon::parse($filters['date_to'])->addDay()->startOfDay());
         }
+    }
+
+    private function constrainBatchDateRange(array &$filters): void
+    {
+        $batchId = $filters['batch_id'] ?? null;
+        if (! $batchId || $batchId === 'none' || (! isset($filters['date_from']) && ! isset($filters['date_to']))) return;
+        $batch = ZoomBatch::withTrashed()->find((int) $batchId);
+        if (! $batch?->start_date) return;
+        $from = $filters['date_from'] ?? $batch->start_date->toDateString();
+        $latestAllowed = $batch->end_date?->toDateString() ?? Carbon::today(config('app.timezone'))->toDateString();
+        $to = $filters['date_to'] ?? $latestAllowed;
+        $filters['date_from'] = max($from, $batch->start_date->toDateString());
+        $filters['date_to'] = min($to, $latestAllowed);
     }
 }
