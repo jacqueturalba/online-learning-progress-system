@@ -43,3 +43,18 @@ it('keeps historical batches without invented dates visible', function () {
     $this->actingAs($admin)->getJson("/api/admin/zoom/batches/{$batch->id}")
         ->assertOk()->assertJsonPath('batch.start_date', null)->assertJsonPath('batch.end_date', null);
 });
+
+it('keeps the existing Zoom schedule when batch duration dates are edited independently', function () {
+    $admin = batchDatesAdmin();
+    $batch = ZoomBatch::create([
+        'name' => 'Separate date ranges', 'starts_at' => '2026-07-15 19:00:00', 'ends_at' => '2026-07-15 21:00:00',
+    ]);
+
+    $this->actingAs($admin)->putJson("/api/admin/zoom/batches/{$batch->id}", [
+        'name' => $batch->name, 'status' => $batch->status, 'capacity' => $batch->capacity,
+        'start_date' => '2026-06-01', 'end_date' => '2026-06-02',
+    ])->assertOk()->assertJsonPath('batch.start_date', '2026-06-01')->assertJsonPath('batch.end_date', '2026-06-02');
+
+    expect($batch->fresh()->starts_at->format('Y-m-d H:i:s'))->toBe('2026-07-15 19:00:00')
+        ->and($batch->fresh()->ends_at->format('Y-m-d H:i:s'))->toBe('2026-07-15 21:00:00');
+});

@@ -463,6 +463,7 @@ class AdminZoomBatchController extends Controller
             'start_date.date_format' => 'Enter the start date in YYYY-MM-DD format.',
             'end_date.date_format' => 'Enter the end date in YYYY-MM-DD format.',
             'end_date.after_or_equal' => 'The end date must be on or after the start date.',
+            'ends_at.after_or_equal' => 'Zoom Ends At must be on or after Zoom Starts At.',
         ]);
     }
 
