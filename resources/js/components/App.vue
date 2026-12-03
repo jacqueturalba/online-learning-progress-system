@@ -16,10 +16,11 @@ import PublicLanding from './PublicLanding.vue';
 import AdminBulkUsers from './AdminBulkUsers.vue';
 import AdminAccounts from './AdminAccounts.vue';
 import MemberDashboard from './MemberDashboard.vue';
+import { acknowledgeLocalProgress, markLocalConflict, pendingLocalProgress, readLocalProgress, saveLocalProgress, type OfflineLessonProgress } from '../services/offlineLessonProgress';
 
 type User = { id: number; name: string; email: string; role: 'admin' | 'super_admin' | 'student' | 'member'; serial_no?: string|null; must_change_password?: boolean; dashboard_url?: string; country?: string|null; address?: string|null; phone_country_code?: string|null; phone_number?: string|null };
 type Branding = { brand_name: string; brand_description: string; colors: { primary: string; secondary: string; accent: string; background: string; text: string }; logo_url: string | null; hero_image_url?: string; daily_verse_text?: string; daily_verse_reference?: string };
-type LessonProgress = { last_position_seconds: number; watched_seconds: number; progress_percentage: number; is_completed: boolean; last_watched_at: string | null };
+type LessonProgress = { last_position_seconds: number; watched_seconds: number; progress_percentage: number; is_completed: boolean; last_watched_at: string | null; sync_revision?: number };
 type SubtitleTrack = { language: string; label: string; url: string; default?: boolean };
 type Lesson = { id: number; title: string; description?: string; thumbnail_url?: string | null; video_stream_url?: string | null; subtitle_tracks?: SubtitleTrack[]; has_video?: boolean; duration_seconds?: number; sort_order: number; is_unlocked: boolean; realization_submitted: boolean; realization_text?: string|null; realization_questions?: string|null; progress: LessonProgress | null };
 type LessonMilestone = { lesson_title: string; message: string; image_url: string | null; scheduled_at: string; response_submitted: boolean; response: string | null; join_url: string | null };
@@ -136,6 +137,7 @@ const previousLesson = computed(() => selectedLessonIndex.value > 0 ? allLessons
 const nextLessonCandidate = computed(() => selectedLessonIndex.value >= 0 ? allLessons.value[selectedLessonIndex.value + 1] ?? null : null);
 const nextLesson = computed(() => nextLessonCandidate.value?.is_unlocked ? nextLessonCandidate.value : null);
 type PlaybackUpdate = { lessonId: number; positionSeconds: number; isPlaying: boolean };
+const lastSyncOutcome = ref<{ updateId: string; status: string; positionAccepted: boolean } | null>(null);
 let autoplayOnLoad = false;
 let playbackQueue: Promise<LessonProgress | null> = Promise.resolve(null);
 let lastReportedSecond = -1;
@@ -143,9 +145,14 @@ let playbackToken: string | null = null;
 let playbackExpiresAt = 0;
 let playbackRenewalTimer: ReturnType<typeof setTimeout> | null = null;
 const playbackInitializing = ref(false);
+const connectionState = ref<'checking' | 'good' | 'slow' | 'offline' | 'backend' | 'auth'>('checking');
+const syncNotice = ref('');
+let connectionFailures = 0, slowResponses = 0, lastCapture: { lessonId: number; position: number; at: number } | null = null;
+let syncInProgress = false;
+let syncRetryCount = 0, syncRetryTimer: number | null = null;
 async function api(url: string, init: RequestInit = {}) {
   const res = await fetch(url, { credentials: 'same-origin', ...init, headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf(), ...init.headers } });
-  const body = await res.json().catch(() => ({})); if (!res.ok) throw new Error(body.message || Object.values(body.errors || {}).flat()[0] as string || 'Something went wrong.'); return body;
+  const body = await res.json().catch(() => ({})); if (!res.ok) throw Object.assign(new Error(body.message || Object.values(body.errors || {}).flat()[0] as string || 'Something went wrong.'), { status: res.status }); return body;
 }
 function redirectForRole(account: User, destination?: string) {
   if (account.must_change_password) { history.replaceState({}, '', '/change-password'); return; }
@@ -172,7 +179,7 @@ async function load(knownUser?: User) {
         sessionConfirmed = true;
         if (user.value) redirectForRole(user.value);
 
-        if (user.value?.role === 'student') { const learning = await api('/api/learning', { signal: controller.signal }); if (!Array.isArray(learning.categories)) throw new Error('The learning service returned an invalid course list. Refresh and try again.'); categories.value = learning.categories; learningLoaded.value = true; enrollment.value = learning.enrollment; milestone.value = learning.milestone; milestoneOpen.value = Boolean(milestone.value && !milestone.value.response_submitted); const current = continueLesson.value; if (current) { const category = learning.categories.find((item: Category) => item.lessons.some((lesson: Lesson) => lesson.id === current.id)); if (category) lessonPages.value[category.id] = Math.floor(category.lessons.findIndex((lesson: Lesson) => lesson.id === current.id) / lessonsPerPage); } }
+        if (user.value?.role === 'student') { const learning = await api('/api/learning', { signal: controller.signal }); if (!Array.isArray(learning.categories)) throw new Error('The learning service returned an invalid course list. Refresh and try again.'); categories.value = learning.categories; learningLoaded.value = true; enrollment.value = learning.enrollment; milestone.value = learning.milestone; milestoneOpen.value = Boolean(milestone.value && !milestone.value.response_submitted); await restoreLocalResume(user.value.id); void checkConnection(); void syncPendingProgress(user.value.id); const current = continueLesson.value; if (current) { const category = learning.categories.find((item: Category) => item.lessons.some((lesson: Lesson) => lesson.id === current.id)); if (category) lessonPages.value[category.id] = Math.floor(category.lessons.findIndex((lesson: Lesson) => lesson.id === current.id) / lessonsPerPage); } }
         if (user.value?.role === 'member' && memberSection.value === 'student-view') { const learning = await api('/api/member/student-view', { signal: controller.signal }); categories.value = learning.categories; }
         if (user.value?.must_change_password) history.replaceState({}, '', '/change-password');
         else if (user.value?.role !== 'student') categories.value = [];
@@ -239,10 +246,33 @@ async function signOut() {
     adminSection.value = 'dashboard';
   }
 }
+async function restoreLocalResume(studentId: number) {
+  for (const lesson of allLessons.value) {
+    try {
+      const local = await readLocalProgress(studentId, lesson.id);
+      if (local?.pending && !lesson.progress?.is_completed && local.updatedAt > Date.parse(lesson.progress?.last_watched_at || '')) {
+        lesson.progress = { ...(lesson.progress || { watched_seconds: 0, progress_percentage: 0, is_completed: false, last_watched_at: null }), last_position_seconds: local.positionSeconds, last_watched_at: new Date(local.updatedAt).toISOString() };
+      }
+    } catch { syncNotice.value = 'Local progress storage is unavailable; server progress is still available.'; }
+  }
+}
 async function watchLesson(lesson: Lesson, autoplay = true) {
   if (!lesson.is_unlocked) return;
+  if (user.value?.role === 'student') {
+    try {
+      const local = await readLocalProgress(user.value.id, lesson.id);
+      if (local?.pending && !lesson.progress?.is_completed && local.updatedAt > Date.parse(lesson.progress?.last_watched_at || '')) {
+        lesson = { ...lesson, progress: { ...(lesson.progress || { watched_seconds: 0, progress_percentage: 0, is_completed: false, last_watched_at: null }), last_position_seconds: local.positionSeconds, last_watched_at: new Date(local.updatedAt).toISOString() } };
+      }
+    } catch { syncNotice.value = 'Local progress storage is unavailable; this lesson will use server progress.'; }
+  }
   const priorSession = playbackToken;
   const priorLessonId = selected.value?.id;
+  const priorVideo = lessonVideo.value;
+  if (priorVideo && priorLessonId && user.value?.role === 'student') {
+    try { await saveLocalProgress({ studentId: user.value.id, lessonId: priorLessonId, durationSeconds: Math.floor(priorVideo.duration || 0), positionSeconds: Math.floor(priorVideo.currentTime), watchedIntervals: [], baseRevision: selected.value?.progress?.sync_revision || 0 }); }
+    catch { syncNotice.value = 'This browser could not store the latest lesson position locally.'; }
+  }
   clearPlaybackRenewal();
   playbackToken = null;
   playbackExpiresAt = 0;
@@ -409,20 +439,53 @@ async function refreshStudentLearning(lessonId = selected.value?.id) {
 function lessonPage(category: Category) { return Math.min(lessonPages.value[category.id] ?? 0, lessonPageCount(category) - 1); }
 function setLessonPage(category: Category, page: number) { lessonPages.value[category.id] = Math.max(0, Math.min(page, lessonPageCount(category) - 1)); }
 function formatTime(seconds?: number) { if (seconds === undefined || seconds === null) return 'On demand'; if (seconds < 60) return `${seconds} sec`; const minutes = Math.floor(seconds / 60); const remainder = seconds % 60; return remainder ? `${minutes} min ${remainder} sec` : `${minutes} min`; }
-function postPlaybackUpdate(update: PlaybackUpdate): Promise<LessonProgress | null> {
+function updateLessonProgress(lessonId: number, progress: LessonProgress) {
+  categories.value = categories.value.map(category => ({
+    ...category,
+    lessons: category.lessons.map(lesson => lesson.id === lessonId ? { ...lesson, progress } : lesson),
+  }));
+  if (selected.value?.id === lessonId) selected.value = { ...selected.value, progress };
+}
+function scheduleSyncRetry(studentId: number) {
+  if (syncRetryTimer) return;
+  const delay = Math.min(300000, 5000 * (2 ** Math.min(syncRetryCount++, 6)));
+  syncRetryTimer = window.setTimeout(() => { syncRetryTimer = null; void syncPendingProgress(studentId); }, delay);
+}
+function postPlaybackUpdate(update: PlaybackUpdate, local?: OfflineLessonProgress): Promise<LessonProgress | null> {
   if (user.value?.role !== 'student') return Promise.resolve(null);
   const task = playbackQueue.catch(() => null).then(async () => {
     try {
       const response = await api(`/api/lessons/${update.lessonId}/progress`, {
         method: 'PUT',
-        body: JSON.stringify({ position_seconds: update.positionSeconds, is_playing: update.isPlaying }),
+        body: JSON.stringify({
+          position_seconds: update.positionSeconds, is_playing: update.isPlaying,
+          ...(local ? { sync: {
+            update_id: local.updateId, playback_session_id: local.playbackSessionId, sequence: local.sequence,
+            base_revision: local.baseRevision, watched_intervals: local.watchedIntervals,
+          } } : {}),
+        }),
       });
       const progress = response.progress as LessonProgress;
-      if (selected.value?.id === update.lessonId) selected.value = { ...selected.value, progress };
+      if (response.sync) lastSyncOutcome.value = { updateId: response.sync.update_id, status: response.sync.status, positionAccepted: response.sync.position_accepted };
+      if (selected.value?.id === update.lessonId && (progress.sync_revision || 0) >= (selected.value.progress?.sync_revision || 0)) {
+        let confirmed = progress;
+        try {
+          const currentLocal = await readLocalProgress(user.value!.id, update.lessonId);
+          if (local && currentLocal?.pending && currentLocal.sequence > local.sequence) {
+            confirmed = { ...progress, last_position_seconds: currentLocal.positionSeconds, last_watched_at: new Date(currentLocal.updatedAt).toISOString() };
+          }
+        } catch { /* A server response remains usable if local storage is unavailable. */ }
+        updateLessonProgress(update.lessonId, confirmed);
+      }
       playbackError.value = '';
+      if (response.sync?.status === 'conflict' || response.sync?.status === 'stale') syncNotice.value = 'A newer progress update exists on another tab or device. The server version was kept; this device’s unsynchronized position was not applied.';
       return progress;
     } catch (e) {
-      playbackError.value = (e as Error).message || 'Progress could not be saved. Try again.';
+      playbackError.value = '';
+      syncNotice.value = 'Progress is saved on this device and will retry automatically.';
+      const status = (e as Error & { status?: number }).status;
+      connectionState.value = status === 401 || status === 403 ? 'auth' : navigator.onLine ? 'backend' : 'offline';
+      if (status !== 401 && status !== 403 && user.value?.id) scheduleSyncRetry(user.value.id);
       return null;
     }
   });
@@ -433,9 +496,70 @@ async function syncPlayback(event: Event, lessonId: number, isPlaying: boolean, 
   if (user.value?.role !== 'student') return null;
   const video = event.currentTarget as HTMLVideoElement;
   const second = Math.max(0, Math.floor(video.currentTime));
-  if (!force && Math.abs(second - lastReportedSecond) < 10) return null;
-  lastReportedSecond = second;
-  return postPlaybackUpdate({ lessonId, positionSeconds: second, isPlaying });
+  const studentId = user.value.id;
+  const captureAt = Date.now();
+  const previousCapture = lastCapture;
+  let interval: Array<[number, number]> = [];
+  if (isPlaying && previousCapture?.lessonId === lessonId && captureAt - previousCapture.at <= 10000) {
+    const elapsed = (captureAt - previousCapture.at) / 1000;
+    const advance = second - previousCapture.position;
+    if (advance > 0 && advance <= elapsed * 2 + 2) interval = [[previousCapture.position, second]];
+  }
+  lastCapture = { lessonId, position: second, at: captureAt };
+  try {
+    const local = await saveLocalProgress({ studentId, lessonId, durationSeconds: Math.floor(video.duration || selected.value?.duration_seconds || 0), positionSeconds: second, watchedIntervals: interval, baseRevision: selected.value?.progress?.sync_revision || 0 });
+    syncNotice.value = 'Progress is saved on this device.';
+    const base = selected.value?.progress || { watched_seconds: 0, progress_percentage: 0, is_completed: false, last_watched_at: null, sync_revision: 0 };
+    updateLessonProgress(lessonId, { ...base, last_position_seconds: second, last_watched_at: new Date(local.updatedAt).toISOString() });
+    if (!force && Math.abs(second - lastReportedSecond) < 4) return null;
+    lastReportedSecond = second;
+    return await postPlaybackUpdate({ lessonId, positionSeconds: second, isPlaying }, local);
+  } catch { syncNotice.value = 'This browser could not store progress locally.'; }
+  return null;
+}
+async function syncPendingProgress(studentId: number) {
+  if (syncInProgress || !navigator.onLine) return;
+  syncInProgress = true;
+  try {
+    const probe = await fetch('/api/me', { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
+    if (probe.status === 401 || probe.status === 403) { connectionState.value = 'auth'; syncNotice.value = 'Sign in again to synchronize this account’s saved progress.'; return; }
+    if (!probe.ok) { connectionState.value = 'backend'; scheduleSyncRetry(studentId); return; }
+    connectionState.value = 'good';
+    const pending = await pendingLocalProgress(studentId);
+    for (const record of pending) {
+      const result = await postPlaybackUpdate({ lessonId: record.lessonId, positionSeconds: record.positionSeconds, isPlaying: false }, record);
+      if (!result) break;
+      const outcome = lastSyncOutcome.value;
+      if (outcome?.updateId === record.updateId && (outcome.status === 'conflict' || outcome.status === 'stale')) {
+        await markLocalConflict(record);
+        syncNotice.value = 'The server kept a newer position. This device’s conflicting position remains stored locally and was not applied.';
+      } else {
+        await acknowledgeLocalProgress(record);
+        syncNotice.value = 'Saved lesson position and unverified watch intervals have synchronized. Verified watch time is calculated by the server.';
+      }
+    }
+    syncRetryCount = 0;
+  } catch {
+    connectionFailures++;
+    connectionState.value = navigator.onLine ? 'backend' : 'offline';
+    syncNotice.value = 'Progress remains saved on this device. Synchronization will retry.';
+    if (!syncRetryTimer) {
+      scheduleSyncRetry(studentId);
+    }
+  } finally { syncInProgress = false; }
+}
+async function checkConnection() {
+  if (!navigator.onLine) { connectionState.value = 'offline'; return; }
+  const started = Date.now();
+  try {
+    const response = await fetch('/api/me', { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
+    if (response.status === 401 || response.status === 403) { connectionState.value = 'auth'; return; }
+    if (!response.ok) { connectionState.value = 'backend'; return; }
+    connectionFailures = 0;
+    if (Date.now() - started > 1500) slowResponses++; else slowResponses = Math.max(0, slowResponses - 1);
+    connectionState.value = slowResponses >= 2 ? 'slow' : 'good';
+    if (user.value?.role === 'student') void syncPendingProgress(user.value.id);
+  } catch { connectionFailures++; connectionState.value = connectionFailures >= 2 ? 'backend' : 'checking'; }
 }
 async function resumePlayback(event: Event, lessonId: number) {
   const video = event.currentTarget as HTMLVideoElement;
@@ -474,7 +598,7 @@ function handlePlay(event: Event, lessonId: number) { void syncPlayback(event, l
 function handlePause(event: Event, lessonId: number) { void syncPlayback(event, lessonId, false, true); }
 function handleTimeUpdate(event: Event, lessonId: number) {
   const video = event.currentTarget as HTMLVideoElement;
-  if (Math.abs(Math.floor(video.currentTime) - lastReportedSecond) >= 10) {
+  if (Math.abs(Math.floor(video.currentTime) - lastReportedSecond) >= 4) {
     void syncPlayback(event, lessonId, !video.paused && !video.ended);
   }
 }
@@ -497,7 +621,12 @@ async function handleEnded(event: Event, lessonId: number) {
 async function closeLesson() {
   const video = document.querySelector<HTMLVideoElement>('.lesson-modal video');
   const lessonId = selected.value?.id;
-  if (video && lessonId && user.value?.role === 'student') void postPlaybackUpdate({ lessonId, positionSeconds: Math.floor(video.currentTime), isPlaying: false });
+  if (video && lessonId && user.value?.role === 'student') {
+    let local: OfflineLessonProgress | undefined;
+    try { local = await saveLocalProgress({ studentId: user.value.id, lessonId, durationSeconds: Math.floor(video.duration || selected.value?.duration_seconds || 0), positionSeconds: Math.floor(video.currentTime), watchedIntervals: [], baseRevision: selected.value?.progress?.sync_revision || 0 }); }
+    catch { syncNotice.value = 'This browser could not store the latest lesson position locally.'; }
+    if (local) void postPlaybackUpdate({ lessonId, positionSeconds: Math.floor(video.currentTime), isPlaying: false }, local);
+  }
   const token = playbackToken;
   clearPlaybackRenewal();
   playbackToken = null;
@@ -510,16 +639,24 @@ onMounted(() => {
   void loadBranding();
   window.addEventListener('branding-updated', (event) => void loadBranding((event as CustomEvent<Branding>).detail));
   document.addEventListener('visibilitychange', renewPlaybackWhenReturning);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      const video = lessonVideo.value, lessonId = selected.value?.id;
+      if (video && lessonId && user.value?.role === 'student') void syncPlayback({ currentTarget: video } as unknown as Event, lessonId, false, true);
+    }
+  });
+  window.addEventListener('online', checkConnection);
+  window.addEventListener('offline', () => { connectionState.value = 'offline'; });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void checkConnection(); });
+  void checkConnection();
+  window.setInterval(() => void checkConnection(), 60000);
   load();
   window.addEventListener('pagehide', () => {
-    const video = document.querySelector<HTMLVideoElement>('.lesson-modal video');
+    const video = lessonVideo.value;
     const lessonId = selected.value?.id;
     if (!video || !lessonId || user.value?.role !== 'student') return;
-    void fetch(`/api/lessons/${lessonId}/progress`, {
-      method: 'PUT', keepalive: true, credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf() },
-      body: JSON.stringify({ position_seconds: Math.floor(video.currentTime), is_playing: false }),
-    });
+    // Keep pagehide on the same IndexedDB-first, revision-aware path; periodic snapshots are the durability fallback.
+    void syncPlayback({ currentTarget: video } as unknown as Event, lessonId, false, true);
   });
 });
 
@@ -629,6 +766,6 @@ onMounted(() => {
         <StudentZoom v-else-if="studentPage === 'zoom'" /><StudentProfile v-else :user="user" :enrollment-eligible="enrollment.eligible" @enrollment-submitted="enrollment.status = $event; enrollment.revision_reason = null" />
       </div>
     </section>
-    <div v-if="milestoneOpen && milestone" class="modal-backdrop" @click.self="milestoneOpen=false"><section class="milestone-popup"><button class="modal-close" aria-label="Close discussion notification" @click="milestoneOpen=false"><X :size="19" /></button><p class="eyebrow">UPCOMING ZOOM DISCUSSION</p><h2>{{ milestone.lesson_title }}</h2><img v-if="milestone.image_url" :src="milestone.image_url" alt=""><p>{{ milestone.message }}</p><p>Scheduled {{ new Date(milestone.scheduled_at).toLocaleString() }}</p><a v-if="milestone.join_url" class="primary" :href="milestone.join_url" target="_blank" rel="noopener noreferrer">Join your individual meeting</a><p v-else class="muted">Your personal Zoom registration link is not available yet.</p><template v-if="!milestone.response_submitted"><form class="student-realization-form" @submit.prevent="submitMilestoneResponse"><label for="milestone-response">Questions and expectations for the discussion</label><textarea id="milestone-response" v-model="milestoneDraft" maxlength="10000" minlength="3" required rows="4"></textarea><p v-if="milestoneError" class="error" role="alert">{{milestoneError}}</p><button class="primary" :disabled="milestoneSaving">{{milestoneSaving?"Sending…":"Send questions"}}</button></form></template><p v-else class="success">Your response has been saved.</p></section></div>    <div v-if="selected" class="modal-backdrop" @click.self="closeLesson"><section class="lesson-modal"><button class="modal-close" aria-label="Close lesson" @click="closeLesson"><X :size="19" /></button><p class="eyebrow">LESSON</p><h2>{{ selected.title }}</h2><p class="muted">{{ selected.description || 'Take your time and enjoy this lesson.' }}</p><div class="lesson-modal-columns"><div class="lesson-video-panel"><div v-if="selected.video_stream_url" class="video-player-surface" @contextmenu.prevent><video ref="lessonVideo" class="video" controls controlsList="nodownload" disablePictureInPicture playsinline referrerpolicy="same-origin" :src="selected.video_stream_url" :data-lesson-id="selected.id" @contextmenu.prevent @loadedmetadata="resumePlayback($event, selected.id)" @play="handlePlay($event, selected.id)" @pause="handlePause($event, selected.id)" @timeupdate="handleTimeUpdate($event, selected.id)" @ended="handleEnded($event, selected.id)"><track v-for="track in selected.subtitle_tracks || []" :key="track.url" kind="subtitles" :srclang="track.language" :label="track.label" :src="track.url" :default="track.default"></video></div><div v-else class="video-placeholder"><CirclePlay :size="38" /><span>{{ selected.has_video ? (playbackInitializing ? 'Preparing your lesson video…' : 'Lesson video access is unavailable.') : 'This lesson’s video hasn’t been added yet.' }}</span></div><div v-if="selected.video_stream_url && selected.subtitle_tracks?.length" class="closed-caption-control"><button type="button" class="cc-toggle" :aria-pressed="selectedSubtitleLanguage !== 'off'" @click="toggleSubtitleCaptions">CC <span>{{ selectedSubtitleLanguage === 'off' ? 'Off' : 'On' }}</span></button><label for="lesson-closed-captions">Language</label><select id="lesson-closed-captions" :value="selectedSubtitleLanguage" @change="changeSubtitleLanguage"><option value="off">Off</option><option v-for="track in selected.subtitle_tracks" :key="track.url" :value="track.url">{{ track.label }}</option></select></div></div><div class="lesson-activity-panel"><p v-if="playbackError" class="error playback-error" role="status">{{ playbackError }}</p><p v-if="navigationNotice" class="lesson-navigation-notice" role="status">{{ navigationNotice }}</p><button v-if="autoplayBlocked" class="primary continue-button" @click="continueAfterAutoplayBlock">Continue lesson <Play :size="16" fill="currentColor" /></button><button v-if="replayRequired" class="primary continue-button" @click="replayLesson">Replay lesson <Play :size="16" fill="currentColor" /></button><form v-if="user.role === 'student'" class="student-realization-form" @submit.prevent="submitRealization"><label for="student-realization">What is your take away from this lesson?</label><textarea id="student-realization" v-model="realizationText" maxlength="20000" required minlength="3" rows="3" placeholder="Write a short reflection or describe what you practiced."></textarea><label for="student-lesson-questions">Questions about this lesson <span class="optional-label">Optional</span></label><textarea id="student-lesson-questions" v-model="realizationQuestion" maxlength="10000" rows="3" placeholder="Ask a question for your teacher."></textarea><p v-if="realizationNotice" class="success" role="status">{{ realizationNotice }}</p><p v-if="realizationError" class="error" role="alert">{{ realizationError }}</p><button class="primary" :disabled="realizationSaving">{{ realizationSaving ? 'Saving…' : 'Save realization' }}</button></form><p v-if="user.role === 'member'" class="member-preview-note">Preview mode · playback, progress, and reflection are not saved.</p><div class="modal-footer"><span><Clock3 :size="16" /> {{ formatTime(selected.duration_seconds) }}</span><span v-if="selected.progress?.is_completed" class="completed-pill"><Check :size="16" /> Lesson complete</span></div><div v-if="user.role === 'student'" class="lesson-navigation"><button type="button" class="secondary-button" :disabled="!previousLesson" @click="previousLesson && watchLesson(previousLesson, false)">Previous Lesson</button><p v-if="nextLessonCandidate && !selected.progress?.is_completed" class="lesson-navigation-help">Watch at least 50% of this lesson to unlock the next lesson.</p><p v-else-if="nextLessonCandidate && !selected.realization_submitted" class="lesson-navigation-help">Submit your realization above before proceeding to the next lesson.</p><button type="button" class="primary" :disabled="!nextLesson" @click="nextLesson && watchLesson(nextLesson, false)">Next Lesson</button></div></div></div></section></div>
+    <div v-if="milestoneOpen && milestone" class="modal-backdrop" @click.self="milestoneOpen=false"><section class="milestone-popup"><button class="modal-close" aria-label="Close discussion notification" @click="milestoneOpen=false"><X :size="19" /></button><p class="eyebrow">UPCOMING ZOOM DISCUSSION</p><h2>{{ milestone.lesson_title }}</h2><img v-if="milestone.image_url" :src="milestone.image_url" alt=""><p>{{ milestone.message }}</p><p>Scheduled {{ new Date(milestone.scheduled_at).toLocaleString() }}</p><a v-if="milestone.join_url" class="primary" :href="milestone.join_url" target="_blank" rel="noopener noreferrer">Join your individual meeting</a><p v-else class="muted">Your personal Zoom registration link is not available yet.</p><template v-if="!milestone.response_submitted"><form class="student-realization-form" @submit.prevent="submitMilestoneResponse"><label for="milestone-response">Questions and expectations for the discussion</label><textarea id="milestone-response" v-model="milestoneDraft" maxlength="10000" minlength="3" required rows="4"></textarea><p v-if="milestoneError" class="error" role="alert">{{milestoneError}}</p><button class="primary" :disabled="milestoneSaving">{{milestoneSaving?"Sending…":"Send questions"}}</button></form></template><p v-else class="success">Your response has been saved.</p></section></div>    <div v-if="selected" class="modal-backdrop" @click.self="closeLesson"><section class="lesson-modal"><button class="modal-close" aria-label="Close lesson" @click="closeLesson"><X :size="19" /></button><p class="eyebrow">LESSON</p><h2>{{ selected.title }}</h2><p class="muted">{{ selected.description || 'Take your time and enjoy this lesson.' }}</p><div class="lesson-modal-columns"><div class="lesson-video-panel"><div v-if="selected.video_stream_url" class="video-player-surface" @contextmenu.prevent><video ref="lessonVideo" class="video" controls controlsList="nodownload" disablePictureInPicture playsinline referrerpolicy="same-origin" :src="selected.video_stream_url" :data-lesson-id="selected.id" @contextmenu.prevent @loadedmetadata="resumePlayback($event, selected.id)" @play="handlePlay($event, selected.id)" @pause="handlePause($event, selected.id)" @timeupdate="handleTimeUpdate($event, selected.id)" @ended="handleEnded($event, selected.id)"><track v-for="track in selected.subtitle_tracks || []" :key="track.url" kind="subtitles" :srclang="track.language" :label="track.label" :src="track.url" :default="track.default"></video></div><div v-else class="video-placeholder"><CirclePlay :size="38" /><span>{{ selected.has_video ? (playbackInitializing ? 'Preparing your lesson video…' : 'Lesson video access is unavailable.') : 'This lesson’s video hasn’t been added yet.' }}</span></div><div v-if="selected.video_stream_url && selected.subtitle_tracks?.length" class="closed-caption-control"><button type="button" class="cc-toggle" :aria-pressed="selectedSubtitleLanguage !== 'off'" @click="toggleSubtitleCaptions">CC <span>{{ selectedSubtitleLanguage === 'off' ? 'Off' : 'On' }}</span></button><label for="lesson-closed-captions">Language</label><select id="lesson-closed-captions" :value="selectedSubtitleLanguage" @change="changeSubtitleLanguage"><option value="off">Off</option><option v-for="track in selected.subtitle_tracks" :key="track.url" :value="track.url">{{ track.label }}</option></select></div></div><div class="lesson-activity-panel"><p v-if="user.role === 'student'" class="connection-status" :class="`connection-${connectionState}`" role="status">{{ connectionState === 'offline' ? 'You are offline. Lesson resume progress is saved on this device and will synchronize when you reconnect.' : connectionState === 'backend' ? 'The learning service is unavailable. Lesson resume progress remains saved on this device.' : connectionState === 'auth' ? 'Sign in again to synchronize saved lesson progress.' : connectionState === 'slow' ? 'Your connection is slow. Progress is saved on this device while synchronization catches up.' : connectionState === 'good' ? (syncNotice || 'Your connection is stable. Lesson progress is being saved.') : (syncNotice || 'Checking the learning service connection…') }}</p><p v-if="playbackError" class="error playback-error" role="status">{{ playbackError }}</p><p v-if="navigationNotice" class="lesson-navigation-notice" role="status">{{ navigationNotice }}</p><button v-if="autoplayBlocked" class="primary continue-button" @click="continueAfterAutoplayBlock">Continue lesson <Play :size="16" fill="currentColor" /></button><button v-if="replayRequired" class="primary continue-button" @click="replayLesson">Replay lesson <Play :size="16" fill="currentColor" /></button><form v-if="user.role === 'student'" class="student-realization-form" @submit.prevent="submitRealization"><label for="student-realization">What is your take away from this lesson?</label><textarea id="student-realization" v-model="realizationText" maxlength="20000" required minlength="3" rows="3" placeholder="Write a short reflection or describe what you practiced."></textarea><label for="student-lesson-questions">Questions about this lesson <span class="optional-label">Optional</span></label><textarea id="student-lesson-questions" v-model="realizationQuestion" maxlength="10000" rows="3" placeholder="Ask a question for your teacher."></textarea><p v-if="realizationNotice" class="success" role="status">{{ realizationNotice }}</p><p v-if="realizationError" class="error" role="alert">{{ realizationError }}</p><button class="primary" :disabled="realizationSaving">{{ realizationSaving ? 'Saving…' : 'Save realization' }}</button></form><p v-if="user.role === 'member'" class="member-preview-note">Preview mode · playback, progress, and reflection are not saved.</p><div class="modal-footer"><span><Clock3 :size="16" /> {{ formatTime(selected.duration_seconds) }}</span><span v-if="selected.progress?.is_completed" class="completed-pill"><Check :size="16" /> Lesson complete</span></div><div v-if="user.role === 'student'" class="lesson-navigation"><button type="button" class="secondary-button" :disabled="!previousLesson" @click="previousLesson && watchLesson(previousLesson, false)">Previous Lesson</button><p v-if="nextLessonCandidate && !selected.progress?.is_completed" class="lesson-navigation-help">Watch at least 50% of this lesson to unlock the next lesson.</p><p v-else-if="nextLessonCandidate && !selected.realization_submitted" class="lesson-navigation-help">Submit your realization above before proceeding to the next lesson.</p><button type="button" class="primary" :disabled="!nextLesson" @click="nextLesson && watchLesson(nextLesson, false)">Next Lesson</button></div></div></div></section></div>
   </div>
 </template>

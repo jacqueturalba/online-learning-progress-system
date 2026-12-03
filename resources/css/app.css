@@ -947,6 +947,10 @@ form.student-profile-edit input {
 }
 .lesson-video-panel .closed-caption-control { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
 .lesson-activity-panel { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
+.lesson-activity-panel > .connection-status { width: 100%; box-sizing: border-box; margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; background: #eef7f3; color: #245b42; }
+.lesson-activity-panel > .connection-slow .connection-status, .lesson-activity-panel > .connection-status.connection-slow { background: #fff7e8; color: #76520b; }
+.lesson-activity-panel > .connection-offline .connection-status, .lesson-activity-panel > .connection-status.connection-offline, .lesson-activity-panel > .connection-backend .connection-status, .lesson-activity-panel > .connection-status.connection-backend { background: #fff0ef; color: #8b3028; }
+.lesson-activity-panel > .connection-auth .connection-status, .lesson-activity-panel > .connection-status.connection-auth { background: #fff7e8; color: #76520b; }
 .lesson-activity-panel > .student-realization-form { width: 100%; box-sizing: border-box; min-width: 0; margin: 0; }
 .lesson-activity-panel > .playback-error, .lesson-activity-panel > .lesson-navigation-notice,
 .lesson-activity-panel > .continue-button, .lesson-activity-panel > .modal-footer,
