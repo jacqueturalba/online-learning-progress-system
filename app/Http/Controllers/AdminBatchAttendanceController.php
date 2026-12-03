@@ -34,11 +34,20 @@ class AdminBatchAttendanceController extends Controller
 
     public function index(Request $request, ReportXlsxExporter $exporter)
     {
-        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'page' => ['nullable','integer','min:1'], 'per_page' => ['nullable','integer',\Illuminate\Validation\Rule::in([25,50,100,500])], 'format' => ['nullable','in:xlsx']]);
-        $batches = ZoomBatch::withTrashed()->withCount(['memberships as student_count'])->orderBy('name')->get(['id','name','status','deleted_at']);
+        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'date_from' => ['nullable','date_format:Y-m-d'], 'date_to' => ['nullable','date_format:Y-m-d'], 'page' => ['nullable','integer','min:1'], 'per_page' => ['nullable','integer',\Illuminate\Validation\Rule::in([25,50,100,500])], 'format' => ['nullable','in:xlsx']]);
+        $batches = ZoomBatch::withTrashed()->withCount(['memberships as student_count'])->orderBy('name')->get(['id','name','status','deleted_at','start_date','end_date']);
         $settings = ZoomAttendanceSetting::query()->first() ?? ZoomAttendanceSetting::query()->create([]);
         $batch = isset($filters['batch_id']) ? ZoomBatch::withTrashed()->findOrFail($filters['batch_id']) : null;
+        if ($batch?->start_date && (isset($filters['date_from']) || isset($filters['date_to']))) {
+            $filters['date_from'] = max($filters['date_from'] ?? $batch->start_date->toDateString(), $batch->start_date->toDateString());
+            $latest = $batch->end_date?->toDateString() ?? now()->toDateString();
+            $filters['date_to'] = min($filters['date_to'] ?? $latest, $latest);
+            if ($filters['date_to'] < $filters['date_from']) throw ValidationException::withMessages(['date_to' => 'The selected period does not overlap this batch.']);
+        }
+        if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) throw ValidationException::withMessages(['date_to' => 'The end date must be on or after the start date.']);
         $occurrences = $batch ? ZoomAttendanceOccurrence::query()->whereHas('session', fn ($q) => $q->where('zoom_batch_id', $batch->id))
+            ->when($filters['date_from'] ?? null, fn ($query, $date) => $query->whereDate('started_at', '>=', $date))
+            ->when($filters['date_to'] ?? null, fn ($query, $date) => $query->whereDate('started_at', '<=', $date))
             ->with('session:id,title,zoom_batch_id')->orderBy('started_at')->orderBy('id')->get() : collect();
         $page = max(1, (int) ($filters['page'] ?? 1));
         $membershipQuery = $batch ? ZoomBatchMembership::query()->where('zoom_batch_id', $batch->id) : null;
@@ -86,11 +95,11 @@ class AdminBatchAttendanceController extends Controller
             foreach ($meetingColumns as $column) $columns[] = ['key' => 'occurrence_'.$column['id'], 'label' => $column['started_at'] ? $column['started_at']->format('Y-m-d H:i') : 'Occurrence'];
             $summary = [];
             foreach ($meetingColumns as $column) foreach ($column['summary'] as $code => $count) $summary[''.$column['started_at'].' · '.$code] = $count;
-            return $exporter->download('batch-meeting-attendance.xlsx', 'Batch Meeting Attendance', $columns, $rows, ['Batch' => $batch->name], $summary);
+            return $exporter->download('batch-meeting-attendance.xlsx', 'Batch Meeting Attendance', $columns, $rows, ['Batch' => $batch->name, 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
         }
 
         $pageRows = new LengthAwarePaginator($rows, $membershipTotal, 25, $page, ['path' => $request->url(), 'query' => $request->query()]);
-        return response()->json(['batches' => $batches, 'batch' => $batch ? ['id' => $batch->id, 'name' => $batch->name] : null,
+        return response()->json(['batches' => $batches, 'batch' => $batch ? ['id' => $batch->id, 'name' => $batch->name, 'start_date' => $batch->start_date?->toDateString(), 'end_date' => $batch->end_date?->toDateString()] : null,
             'occurrences' => $meetingColumns, 'rows' => $pageRows, 'settings' => $settings]);
     }
 

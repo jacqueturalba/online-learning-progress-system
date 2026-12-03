@@ -64,6 +64,18 @@ it('paginates batch attendance students while retaining whole-occurrence summari
         ->assertJsonPath('occurrences.0.summary.O', 1)->assertJsonPath('occurrences.0.summary.X', 1);
 });
 
+it('filters batch attendance occurrence columns by the selected reporting dates', function () {
+    [$admin, $students, $batch] = batchAttendanceTestSetup();
+    $batch->update(['start_date' => now()->subDays(10)->toDateString(), 'end_date' => now()->toDateString()]);
+    $session = $batch->zoomSessions()->first();
+    $today = ZoomAttendanceOccurrence::create(['zoom_session_id' => $session->id, 'meeting_uuid' => 'today-occurrence', 'started_at' => now()->startOfDay()->addHour(), 'duration_seconds' => 900, 'sync_status' => 'completed']);
+
+    $this->actingAs($admin)->getJson('/api/admin/batch-attendance?'.http_build_query([
+        'batch_id' => $batch->id, 'date_from' => now()->toDateString(), 'date_to' => now()->toDateString(),
+    ]))->assertOk()->assertJsonPath('batch.start_date', now()->subDays(10)->toDateString())
+        ->assertJsonCount(1, 'occurrences')->assertJsonPath('occurrences.0.id', $today->id);
+});
+
 it('records manual make-up attendance with actor and timestamp and preserves it during recalculation only when applicable', function () {
     [$admin, $students, $batch, $occurrence] = batchAttendanceTestSetup();
     $this->actingAs($admin)->putJson("/api/admin/batch-attendance/{$occurrence->id}/students/{$students[2]->id}", ['attendance_code' => 'M'])->assertOk();

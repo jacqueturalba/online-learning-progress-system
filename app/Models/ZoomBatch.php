@@ -12,11 +12,11 @@ class ZoomBatch extends Model
 
     public const STATUSES = ['draft', 'active', 'completed', 'archived'];
 
-    protected $fillable = ['name', 'description', 'status', 'capacity', 'starts_at', 'ends_at', 'created_by'];
+    protected $fillable = ['name', 'description', 'status', 'capacity', 'starts_at', 'ends_at', 'start_date', 'end_date', 'created_by'];
 
     protected function casts(): array
     {
-        return ['starts_at' => 'datetime', 'ends_at' => 'datetime'];
+        return ['starts_at' => 'datetime', 'ends_at' => 'datetime', 'start_date' => 'date', 'end_date' => 'date'];
     }
 
     protected static function booted(): void

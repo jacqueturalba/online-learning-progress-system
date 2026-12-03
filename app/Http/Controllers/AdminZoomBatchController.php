@@ -456,6 +456,13 @@ class AdminZoomBatchController extends Controller
             'name' => ['required', 'string', 'max:180'], 'description' => ['nullable', 'string', 'max:10000'],
             'status' => ['required', Rule::in(ZoomBatch::STATUSES)], 'capacity' => ['required', 'integer', 'min:1', 'max:4999'],
             'starts_at' => ['nullable', 'date'], 'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
+            'start_date' => ['required', 'date_format:Y-m-d'],
+            'end_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+        ], [
+            'start_date.required' => 'A batch start date is required.',
+            'start_date.date_format' => 'Enter the start date in YYYY-MM-DD format.',
+            'end_date.date_format' => 'Enter the end date in YYYY-MM-DD format.',
+            'end_date.after_or_equal' => 'The end date must be on or after the start date.',
         ]);
     }
 
@@ -489,6 +496,7 @@ class AdminZoomBatchController extends Controller
         $session = $batch->zoomSessions->first();
         return ['id' => $batch->id, 'name' => $batch->name, 'description' => $batch->description, 'status' => $batch->status,
             'capacity' => $batch->capacity, 'starts_at' => $batch->starts_at, 'ends_at' => $batch->ends_at,
+            'start_date' => $batch->start_date?->toDateString(), 'end_date' => $batch->end_date?->toDateString(),
             'enrolled_count' => $batch->enrolled_count, 'session' => $session ? $this->sessionSummary($session) : null];
     }
 
@@ -506,6 +514,7 @@ class AdminZoomBatchController extends Controller
         });
         return ['id' => $batch->id, 'name' => $batch->name, 'description' => $batch->description, 'status' => $batch->status,
             'capacity' => $batch->capacity, 'starts_at' => $batch->starts_at, 'ends_at' => $batch->ends_at,
+            'start_date' => $batch->start_date?->toDateString(), 'end_date' => $batch->end_date?->toDateString(),
             'enrolled_count' => $members->total(), 'students' => $members, 'session' => $session ? $this->sessionSummary($session) : null];
     }
 

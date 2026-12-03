@@ -6,6 +6,7 @@ use App\Models\Category;
 use App\Models\StudentCategoryTransfer;
 use App\Models\StudentCategoryProgress;
 use App\Models\User;
+use App\Models\ZoomBatch;
 use App\Support\TransferEligibility;
 use App\Support\CurrentBatchScope;
 use App\Services\ReportXlsxExporter;
@@ -31,6 +32,7 @@ class AdminTransferAnalysisController extends Controller
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx'],
         ]);
+        $this->constrainBatchDateRange($filters);
         $this->validateDateRange($filters);
 
         if (isset($filters['lesson_id']) && isset($filters['category_id']) &&
@@ -84,7 +86,7 @@ class AdminTransferAnalysisController extends Controller
                 'categories' => $categories,
                 'lessons' => $lessons,
                 'pace_groups' => app(AdminPaceGroupController::class)->options(),
-                'batches' => \App\Models\ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at']),
+                'batches' => ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at', 'start_date', 'end_date']),
             ],
         ]);
     }
@@ -174,5 +176,18 @@ class AdminTransferAnalysisController extends Controller
         if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) {
             throw ValidationException::withMessages(['date_to' => 'The end date must be on or after the start date.']);
         }
+    }
+
+    private function constrainBatchDateRange(array &$filters): void
+    {
+        $batchId = $filters['batch_id'] ?? null;
+        if (! $batchId || $batchId === 'none' || (! isset($filters['date_from']) && ! isset($filters['date_to']))) return;
+        $batch = ZoomBatch::withTrashed()->find((int) $batchId);
+        if (! $batch?->start_date) return;
+        $from = $filters['date_from'] ?? $batch->start_date->toDateString();
+        $latestAllowed = $batch->end_date?->toDateString() ?? Carbon::today(config('app.timezone'))->toDateString();
+        $to = $filters['date_to'] ?? $latestAllowed;
+        $filters['date_from'] = max($from, $batch->start_date->toDateString());
+        $filters['date_to'] = min($to, $latestAllowed);
     }
 }
