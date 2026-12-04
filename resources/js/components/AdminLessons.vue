@@ -45,6 +45,7 @@ const timestampIssues = ref<TimestampIssue[]>([]), timestampIssueIndex = ref(0),
 const timestampDraft = reactive({ start: '', end: '' });
 const cueEditorGeneration = ref('');
 const filipinoCueEditorOperation = ref<number | null>(null);
+const filipinoReviewOperation = ref<number | null>(null);
 const englishSourceLoads = new Set<number>();
 let subtitlePoll: ReturnType<typeof setTimeout> | null = null;
 let subtitlePollFailures = 0;
@@ -476,6 +477,19 @@ async function onFilipinoCueEditorAggregated() {
   await refreshSubtitleWorkspace();
   workflowNotice.value = 'Independently timed Filipino cues are ready for approval.';
 }
+async function openFilipinoReview(translation: any) {
+  if (!subtitleLesson.value || !translation.generation_uuid || translation.status !== 'succeeded' || translation.source_current === false) return;
+  workflowError.value = '';
+  try {
+    const review = await request(`/api/admin/lessons/${subtitleLesson.value.id}/subtitle-generations/${translation.generation_uuid}/filipino-translations/${translation.operation_id}`);
+    if (review.source_english_version_uuid !== translation.source_english_version_uuid) throw new Error('The Filipino draft source version does not match this translation record.');
+    const cues = parseSubtitleSrt(review.srt_text);
+    if (!cues?.length) throw new Error('The generated Filipino SRT contains no valid cues.');
+    translationCueDrafts[translation.operation_id] = cues;
+    translationCueServerValues[translation.operation_id] = JSON.stringify(cues);
+    filipinoReviewOperation.value = translation.operation_id;
+  } catch (caught) { workflowError.value = (caught as Error).message; }
+}
 async function closeFilipinoCueEditor() {
   filipinoCueEditorOperation.value = null;
   await refreshSubtitleWorkspace();
@@ -787,8 +801,8 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
         <button v-if="subtitleWorkflow.translations.some(item => item.approved)" class="secondary-button" type="button" @click="finalizeGeneratedSubtitle('fil')">Finalize Filipino Subtitle</button>
         <p v-if="!subtitleWorkflow.translations.length" class="category-empty-state">No Filipino translations have been queued.</p>
         <article v-for="translation in subtitleWorkflow.translations" :key="translation.operation_id" class="subtitle-operation-row">
-          <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' || translation.source_current === false ? 'unavailable' : 'archived'">{{ translation.source_current === false ? 'Outdated English source' : translation.approved ? 'Approved' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
-          <small>Target language: {{ translation.target_language || 'Filipino (legacy target)' }}</small>
+          <div class="subtitle-operation-heading"><strong>Translation #{{ translation.operation_id }}</strong><span class="category-state" :class="translation.approved ? 'available' : translation.status === 'failed' || translation.source_current === false ? 'unavailable' : 'archived'">{{ translation.source_current === false ? 'Outdated English source' : translation.approved ? 'Approved' : translation.status === 'failed' ? 'Failed' : translation.draft_saved ? 'Draft' : translation.status === 'succeeded' ? 'Pending review' : translation.status }}</span></div>
+          <small>Target language: {{ translation.target_language || 'Filipino (legacy target)' }} · Generation: {{ translation.generation_uuid || 'Legacy' }} · Source approved English SRT: {{ translation.source_english_version_uuid || translation.source_english_srt_version_id || 'Unavailable' }}</small>
           <p v-if="translation.error_message" class="student-error">{{ translation.error_message }}</p>
           <div v-if="translation.cue_editor_active" class="subtitle-operation-row">
             <p>Filipino cues use independent timing. Their initial timestamps are blank and must be reviewed against the lesson audio.</p>
@@ -799,8 +813,14 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
               <span v-else class="category-state archived">Complete timing review before approval</span>
             </div>
           </div>
-          <button v-else-if="translation.status === 'succeeded' && translation.source_current !== false" class="secondary-button" type="button" @click="filipinoCueEditorOperation = translation.operation_id">Start independent Filipino cue timing</button>
-          <div v-else-if="translation.cues?.length" class="subtitle-section-editor">
+          <div v-if="!translation.cue_editor_active && translation.cue_timed && translation.status === 'succeeded' && translation.source_current !== false" class="subtitle-actions">
+            <button class="primary" type="button" @click="openFilipinoReview(translation)">{{ filipinoReviewOperation === translation.operation_id ? 'Filipino review open' : 'Review / Edit Filipino Subtitles' }}</button>
+            <button class="secondary-button" type="button" @click="filipinoCueEditorOperation = translation.operation_id">Start independent Filipino cue timing</button>
+          </div>
+          <p v-if="!translation.cue_editor_active && translation.status === 'succeeded' && translation.source_current !== false && !translation.cue_timed" class="muted">Independent cue timing is optional. This legacy translation has no synchronized Filipino SRT, so upload a timed SRT to review and approve it.</p>
+          <p v-if="!translation.cue_editor_active && translation.status !== 'succeeded'" class="muted">Independent cue timing is unavailable until translation generation succeeds.</p>
+          <p v-else-if="!translation.cue_editor_active && translation.source_current === false" class="muted">Independent cue timing is unavailable because this translation uses an older approved English SRT version.</p>
+          <div v-if="!translation.cue_editor_active && translation.cues?.length && filipinoReviewOperation === translation.operation_id" class="subtitle-section-editor">
             <div class="subtitle-editor-toolbar">
               <div class="subtitle-editor-context"><strong>{{ subtitleLesson.title }} · Filipino subtitles</strong><small>{{ currentSection(translationSections(translation.operation_id), translationSectionIndexes, translation.operation_id)?.range }} · Section {{ (translationSectionIndexes[translation.operation_id] ?? 0) + 1 }} of {{ translationSections(translation.operation_id).length }}</small><span class="category-state" :class="translation.approved ? 'available' : 'archived'">{{ translation.approved ? 'Approved · revise' : 'Pending review' }}</span></div>
               <label class="subtitle-section-picker">Go to section<select :value="translationSectionIndexes[translation.operation_id] ?? 0" @change="navigateSection(translation.operation_id, translationSections(translation.operation_id), translationSectionIndexes, translationVisitedSections, $event)"><option v-for="(section, sectionIndex) in translationSections(translation.operation_id)" :key="section.key" :value="sectionIndex">Section {{ sectionIndex + 1 }} · {{ section.range }}</option></select></label>
@@ -810,7 +830,7 @@ onUnmounted(() => { stopSubtitlePolling(); window.removeEventListener('beforeunl
             </div>
             <div class="subtitle-cue-list filipino-cue-review"><article v-for="cue in currentSection(translationSections(translation.operation_id), translationSectionIndexes, translation.operation_id)?.cues || []" :key="cue.index" class="filipino-cue-row subtitle-cue-card"><small class="subtitle-cue-timing">Cue {{ cue.index }} · {{ cue.start }} → {{ cue.end }}</small><div class="filipino-source-text"><strong>English source</strong><p>{{ sourceEnglishText(translation.operation_id, cue.index) }}</p></div><label class="filipino-translation-label" :for="`fil-cue-${translation.operation_id}-${cue.index}`">Filipino translation</label><textarea :id="`fil-cue-${translation.operation_id}-${cue.index}`" :value="translationCueDrafts[translation.operation_id][translationCuePosition(translation.operation_id, cue.index)]?.text" :disabled="translation.status !== 'succeeded'" rows="4" class="subtitle-long-editor subtitle-cue-input" :aria-label="`Filipino cue ${cue.index}`" @input="updateTranslationCue(translation.operation_id, cue.index, $event)"></textarea></article></div>
           </div>
-          <textarea v-else-if="!translation.cue_editor_active" v-model="translationDrafts[translation.operation_id]" class="subtitle-long-editor filipino-legacy-editor" :disabled="translation.status !== 'succeeded'" rows="12" aria-label="Filipino translation draft"></textarea>
+          <textarea v-if="!translation.cue_editor_active && !translation.cues?.length && translation.status === 'succeeded'" v-model="translationDrafts[translation.operation_id]" class="subtitle-long-editor filipino-legacy-editor" :disabled="translation.status !== 'succeeded'" rows="12" aria-label="Filipino translation draft"></textarea>
           <div v-if="!translation.cues?.length" class="subtitle-actions subtitle-persistent-actions"><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded' || subtitleDraftSaving[`translation-${translation.operation_id}`]" @click="saveFilipinoTranslation(translation.operation_id)">{{ subtitleDraftSaving[`translation-${translation.operation_id}`] ? 'Saving…' : 'Save Changes' }}</button><button class="secondary-button" type="button" :disabled="translation.status !== 'succeeded'" @click="approveFilipinoSubtitle(translation.operation_id)">{{ translation.approved ? 'Approve revised Filipino SRT' : 'Approve Filipino subtitles' }}</button></div>
           <div v-if="!translation.cue_editor_active" class="subtitle-actions"><label>Optional timed Filipino SRT override<input type="file" accept=".srt,application/x-subrip,text/plain" :aria-label="`Filipino SRT for translation ${translation.operation_id}`" @change="chooseSubtitleFile(translation.operation_id, $event)"></label></div>
           <p v-if="isTranslationDraftDirty(translation.operation_id)" class="subtitle-unsaved-note" role="status">Unsaved changes. They will remain in this workspace while you move between sections.</p>

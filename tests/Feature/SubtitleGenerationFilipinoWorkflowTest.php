@@ -140,8 +140,15 @@ it('preserves timings on Filipino edits and creates immutable source-linked appr
     [$lesson, $generation, $english] = phase5Fixture();
     $operation = phase5Version([$lesson, $generation, $english, AiIntegration::query()->first()]);
     $workflow = app(SubtitleGenerationFilipinoWorkflowService::class);
+    $englishBefore = Storage::disk('local')->get($english->artifact_reference);
+    $admin = User::query()->create(['name' => 'Subtitle reviewer', 'email' => 'subtitle-reviewer-'.str()->uuid().'@example.test', 'password' => 'fixture', 'role' => 'admin']);
+    $reviewUrl = '/api/admin/lessons/'.$lesson->id.'/subtitle-generations/'.$generation->uuid.'/filipino-translations/'.$operation->id;
+    $this->actingAs($admin)->getJson($reviewUrl)->assertOk()->assertJsonPath('operation_id', $operation->id)
+        ->assertJsonPath('source_english_version_uuid', $english->uuid)->assertJsonPath('cues.0.text', 'Kamusta,');
     $edited = str_replace('Kamusta,', 'Magandang araw,', Storage::disk('local')->get($operation->result['subtitle_draft']['srt_path']));
     $workflow->saveDraft($lesson, $generation->uuid, $operation->id, $edited);
+    expect(Storage::disk('local')->get($english->artifact_reference))->toBe($englishBefore)
+        ->and(\App\Models\SubtitleGenerationCue::query()->where('generation_id', $generation->id)->where('language', 'fil')->count())->toBe(0);
     $version = $workflow->approve($lesson, $generation->uuid, $operation->id, 10);
     $duplicate = $workflow->approve($lesson, $generation->uuid, $operation->id, 10);
     expect($duplicate['version_id'])->toBe($version['version_id'])
@@ -155,7 +162,7 @@ it('preserves timings on Filipino edits and creates immutable source-linked appr
         ->and($revision['version_number'])->toBe(2)
         ->and(SubtitleGenerationFilipinoVersion::query()->count())->toBe(2);
     $bad = str_replace('00:00:01,000', '00:00:01,200', $edited);
-    expect(fn () => $workflow->saveDraft($lesson, $generation->uuid, $operation->id, $bad))->toThrow(RuntimeException::class);
+    expect(fn () => $workflow->saveDraft($lesson, $generation->uuid, $operation->id, $bad))->toThrow(RuntimeException::class, 'Filipino cue 1');
 });
 
 it('rejects Filipino approval when its exact English version is no longer current', function () {

@@ -59,11 +59,11 @@ class SubtitleSrtCueService
 
     public function assertSameTiming(array $source, array $candidate): void
     {
-        if (count($source) !== count($candidate)) throw new RuntimeException('The Filipino SRT must preserve every approved English cue and timestamp.');
+        if (count($source) !== count($candidate)) throw new RuntimeException('The Filipino SRT cue count must match the approved English SRT (expected '.count($source).', received '.count($candidate).').');
         foreach ($source as $i => $cue) {
             $other = $candidate[$i] ?? [];
             if ((int) ($other['index'] ?? 0) !== (int) $cue['index'] || ($other['start'] ?? null) !== $cue['start'] || ($other['end'] ?? null) !== $cue['end']) {
-                throw new RuntimeException('The Filipino SRT cue indexes and timestamps must match the approved English SRT exactly.');
+                throw new RuntimeException('Filipino cue '.(int) $cue['index'].' has an index or timestamp that differs from the approved English SRT.');
             }
         }
     }
