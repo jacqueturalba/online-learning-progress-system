@@ -386,7 +386,15 @@ async function saveTrackSetting(track: ManagedSubtitleTrack, enabled: boolean, m
 }
 async function finalizeGeneratedSubtitle(language: 'en' | 'fil') {
   if (!subtitleLessonId.value) return;
-  try { await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks/finalize/${language}`, 'POST', {}); await refreshSubtitleWorkspace(); workflowNotice.value = `Approved ${language === 'en' ? 'English' : 'Filipino'} subtitles finalized without another AI request.`; }
+  try {
+    const response = await request(`/api/admin/lessons/${subtitleLessonId.value}/subtitle-tracks/finalize/${language}`, 'POST', {});
+    const track = response.track as ManagedSubtitleTrack | undefined;
+    if (!track) throw new Error('The subtitle was finalized, but the playback track was not returned. Refresh the subtitle workspace to check its status.');
+    const index = uploadedTracks.value.findIndex(item => item.id === track.id);
+    if (index < 0) uploadedTracks.value = [track, ...uploadedTracks.value];
+    else uploadedTracks.value[index] = track;
+    workflowNotice.value = `Approved ${language === 'en' ? 'English' : 'Filipino'} subtitles finalized without another AI request. The track is currently disabled for student playback.`;
+  }
   catch (caught) { workflowError.value = (caught as Error).message; }
 }
 async function openSubtitleWorkspace(lesson: Lesson) {

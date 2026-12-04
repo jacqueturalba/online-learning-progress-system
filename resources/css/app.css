@@ -382,7 +382,7 @@ button, a, input { -webkit-tap-highlight-color: transparent; }
 .subtitle-long-editor:focus { outline: 0; border-color: var(--brand-blue); box-shadow: var(--focus-ring); }
 .english-transcript-editor { min-height: 52vh; }
 .filipino-legacy-editor { min-height: 52vh; }
-.subtitle-editor-toolbar { position: sticky; top: 160px; z-index: 5; display: grid; grid-template-columns: minmax(230px, 1fr) minmax(220px, auto); gap: 12px 18px; align-items: center; margin: 0 -10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 5px 18px rgb(15 23 42 / 9%); }
+.subtitle-editor-toolbar { position: sticky; top: 0; z-index: 5; display: grid; grid-template-columns: minmax(230px, 1fr) minmax(220px, auto); gap: 12px 18px; align-items: center; margin: 0 -10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 5px 18px rgb(15 23 42 / 9%); }
 .subtitle-editor-context { display: grid; gap: 5px; min-width: 0; color: var(--text-primary); }
 .subtitle-editor-context strong { font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
 .subtitle-editor-context small { color: var(--text-secondary); font-size: 13px; }

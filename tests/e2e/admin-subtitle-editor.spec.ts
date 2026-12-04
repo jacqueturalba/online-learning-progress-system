@@ -17,6 +17,7 @@ test('admin subtitle editor reviews synchronized Filipino text and gates approva
   let englishDraft = englishSource;
   let translationCues = structuredClone(initialTranslation);
   let filipinoApproved = false;
+  let finalizedFilipinoTrack: { id: number; language: string; label: string; filename: string; format: string; source_type: string; approval_status: string; uploaded_at: string; student_enabled: boolean; is_default: boolean } | null = null;
   const approvals: string[] = [];
 
   const workflow = () => ({
@@ -40,7 +41,11 @@ test('admin subtitle editor reviews synchronized Filipino text and gates approva
     categories: [{ id: 1, name: 'Basic', deleted_at: null }],
   } }));
   await page.route('**/api/admin/lessons/5/subtitle-workflow', route => route.fulfill({ json: workflow() }));
-  await page.route('**/api/admin/lessons/5/subtitle-tracks', route => route.fulfill({ json: { tracks: [] } }));
+  await page.route('**/api/admin/lessons/5/subtitle-tracks', route => route.fulfill({ json: { tracks: finalizedFilipinoTrack ? [finalizedFilipinoTrack] : [] } }));
+  await page.route('**/api/admin/lessons/5/subtitle-tracks/finalize/fil', async route => {
+    finalizedFilipinoTrack = { id: 61, language: 'fil', label: 'Filipino', filename: 'approved-fil.srt', format: 'SRT', source_type: 'ai_generated', approval_status: 'approved', uploaded_at: new Date().toISOString(), student_enabled: false, is_default: false };
+    await route.fulfill({ json: { track: finalizedFilipinoTrack } });
+  });
   await page.route('**/api/admin/lessons/5/subtitle-generations/generation-v1/filipino-translations/31', route => route.fulfill({ json: { generation_uuid: 'generation-v1', operation_id: 31, source_english_version_uuid: 'english-v1', status: 'succeeded', srt_text: translationCues.map(cue => `${cue.index}\n${cue.start} --> ${cue.end}\n${cue.text}`).join('\n\n'), cues: translationCues, cue_editor_active: false, approved: filipinoApproved } }));
   await page.route('**/api/admin/lessons/5/subtitle-generations/generation-v1/filipino-translations/31/draft', async route => {
     const srt = (route.request().postDataJSON() as { srt_text: string }).srt_text;
@@ -120,4 +125,7 @@ test('admin subtitle editor reviews synchronized Filipino text and gates approva
   await reopenedFilipinoEditor.locator('.subtitle-section-picker select').selectOption('2');
   await reopenedFilipinoEditor.getByRole('button', { name: 'Approve Filipino subtitles' }).click();
   await expect.poll(() => filipinoApproved).toBe(true);
+  await page.getByRole('button', { name: 'Finalize Filipino Subtitle' }).click();
+  await expect(page.getByText('Filipino', { exact: true }).last()).toBeVisible();
+  await expect(page.getByText(/AI-generated · Approved and final · Disabled/)).toBeVisible();
 });

@@ -113,6 +113,25 @@ it('serves an approved Filipino track independently', function () {
         ->assertSee('Kumusta, mundo.', false);
 });
 
+it('finalizes an approved Filipino download into one visible disabled playback track', function () {
+    Storage::fake('local');
+    $lesson = studentSubtitlePlaybackLesson(studentSubtitlePlaybackCategory());
+    $admin = studentSubtitlePlaybackUser('admin');
+    [$operation, $version] = approveStudentFilipinoTrack($lesson, "1\n00:00:02,000 --> 00:00:04,000\nKumusta, mundo.\n", 'Kumusta, mundo.');
+    LessonSubtitleTrack::query()->where('lesson_id', $lesson->id)->delete();
+
+    $url = '/api/admin/lessons/'.$lesson->id.'/subtitle-tracks/finalize/fil';
+    $first = $this->actingAs($admin)->postJson($url)->assertOk()
+        ->assertJsonPath('track.language', 'fil')->assertJsonPath('track.approval_status', 'approved')
+        ->assertJsonPath('track.student_enabled', false)->json('track');
+    $this->postJson($url)->assertOk()->assertJsonPath('track.id', $first['id']);
+    $this->getJson('/api/admin/lessons/'.$lesson->id.'/subtitle-tracks')->assertOk()
+        ->assertJsonCount(1, 'tracks')->assertJsonPath('tracks.0.language', 'fil');
+    expect(LessonSubtitleTrack::query()->where('lesson_id', $lesson->id)->count())->toBe(1)
+        ->and(Storage::disk('local')->get($version['path']))->toContain('Kumusta, mundo.')
+        ->and($operation->fresh()->result['approval_statuses']['fil'])->toBe('approved');
+});
+
 it('offers both approved languages as separate tracks', function () {
     Storage::fake('local');
     $lesson = studentSubtitlePlaybackLesson(studentSubtitlePlaybackCategory());
