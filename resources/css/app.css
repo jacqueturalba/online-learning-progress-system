@@ -941,6 +941,9 @@ form.student-profile-edit input {
 .lesson-video-panel, .lesson-activity-panel { min-width: 0; align-self: start; }
 .lesson-video-panel { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0; }
 .lesson-video-panel .video-player-surface, .lesson-video-panel .video-placeholder { width: 100%; min-width: 0; margin: 0; }
+.lesson-video-panel .video-player-surface { position: relative; }
+.video-buffering-overlay { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; padding: 18px; border-radius: 9px; background: rgb(23 36 29 / 78%); color: #f7fafc; text-align: center; font-size: 14px; pointer-events: none; }
+.video-buffering-error { background: rgb(23 36 29 / 88%); }
 .lesson-video-panel .video, .lesson-video-panel .video-placeholder {
   display: block; box-sizing: border-box; width: 100%; max-width: 100%; height: auto;
   aspect-ratio: 16 / 9; object-fit: contain;

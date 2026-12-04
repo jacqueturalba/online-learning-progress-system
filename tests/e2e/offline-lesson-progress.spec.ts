@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 type MockUser = { id: number; name: string; email: string; role: 'student' };
-type MockPortal = { userId?: number; failProgress?: boolean; progressCalls: any[]; progressByUser: Map<number, any>; revisionByUser: Map<number, number>; updateIds: Set<string> };
+type MockPortal = { userId?: number; failProgress?: boolean; progressCalls: any[]; progressByUser: Map<number, any>; revisionByUser: Map<number, number>; updateIds: Set<string>; sessionCalls?: number; subtitleTracks?: any[] };
 
 function progressFor(mock: MockPortal, id: number) {
   return mock.progressByUser.get(id) || { last_position_seconds: 0, watched_seconds: 0, progress_percentage: 0, is_completed: false, last_watched_at: null, sync_revision: 0 };
@@ -49,8 +49,9 @@ async function installPortalMocks(page: Page, mock: MockPortal, initialUserId = 
       const p = progressFor(mock, active?.id || initialUserId);
       return json({ categories: [{ id: 1, name: 'Basics', description: '', total_lessons: 1, completed_lessons: p.is_completed ? 1 : 0, progress_percentage: p.progress_percentage, lessons: [{ id: 11, title: 'Lesson One', description: '', thumbnail_url: null, has_video: true, duration_seconds: 100, sort_order: 1, is_unlocked: true, realization_submitted: false, progress: p.is_completed || p.last_position_seconds ? p : null }] }], enrollment: { eligible: false, requirement_enabled: false, category_name: null, lesson_number: 0, status: 'not_started', revision_reason: null }, milestone: null });
     }
-    if (path === '/api/lessons/11/playback-session' && request.method() === 'POST') return json({ video_url: '/mock-video.mp4', expires_in_seconds: 7200, playback_token: 'mock-token' });
-    if (path === '/api/lessons/11/subtitles') return json({ tracks: [] });
+    if (path === '/api/lessons/11/playback-session' && request.method() === 'POST') { mock.sessionCalls = (mock.sessionCalls || 0) + 1; return json({ video_url: '/mock-video.mp4', expires_in_seconds: 7200, playback_token: `mock-token-${mock.sessionCalls}` }); }
+    if (path === '/api/lessons/11/subtitles') return json({ tracks: mock.subtitleTracks || [] });
+    if (path.startsWith('/api/lessons/11/subtitles/')) return route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nSubtitle cue\n' });
     if (path === '/api/lessons/11/progress' && request.method() === 'PUT') {
       const body = request.postDataJSON() as any;
       mock.progressCalls.push(body);
@@ -87,7 +88,7 @@ async function installPortalMocks(page: Page, mock: MockPortal, initialUserId = 
       const saved = progressFor(mock, studentId);
       return json({ progress: saved, sync: sync ? { status, acknowledged: true, update_id: sync.update_id, revision: saved.sync_revision, position_accepted: status === 'saved' || status === 'duplicate', watched_intervals_verified: false } : null });
     }
-    if (path === '/mock-video.mp4') return route.fulfill({ status: 200, contentType: 'video/mp4', body: 'fixture' });
+    if (path === '/mock-video.mp4') return route.fulfill({ status: 200, contentType: 'video/mp4', body: 'controlled video fixture' });
     return route.continue();
   });
   return {
@@ -138,6 +139,68 @@ test('resume at 30 and 90 percent through pause, close, and refresh without infe
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(90);
   expect(progressFor(mock, 101).is_completed).toBe(false);
   expect(progressFor(mock, 101).watched_seconds).toBe(0);
+});
+
+test('waits for the restored seek and video data before playback across repeated modal reopen', async ({ page }) => {
+  test.setTimeout(60000);
+  const mock: MockPortal = {
+    userId: 101, progressCalls: [], progressByUser: new Map([[101, { last_position_seconds: 5, watched_seconds: 0, progress_percentage: 0, is_completed: false, last_watched_at: null, sync_revision: 0 }]]),
+    revisionByUser: new Map(), updateIds: new Set(), subtitleTracks: [
+      { language: 'en', label: 'English', url: '/api/lessons/11/subtitles/en', default: false },
+      { language: 'fil', label: 'Filipino', url: '/api/lessons/11/subtitles/fil', default: true },
+    ],
+  };
+  await installPortalMocks(page, mock);
+  await page.addInitScript(() => {
+    let ready = 1, plays = 0, pauses = 0;
+    const playing = new WeakMap<HTMLMediaElement, boolean>();
+    (window as any).__setMediaReadyState = (value: number) => { ready = value; };
+    (window as any).__mediaPlayCalls = () => plays;
+    (window as any).__mediaPauseCalls = () => pauses;
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { configurable: true, get: () => ready });
+    Object.defineProperty(HTMLMediaElement.prototype, 'seeking', { configurable: true, get: () => false });
+    Object.defineProperty(HTMLMediaElement.prototype, 'paused', { configurable: true, get() { return !playing.get(this); } });
+    HTMLMediaElement.prototype.play = function () { plays++; playing.set(this, true); this.dispatchEvent(new Event('play')); return Promise.resolve(); };
+    HTMLMediaElement.prototype.pause = function () { pauses++; playing.set(this, false); this.dispatchEvent(new Event('pause')); };
+    document.addEventListener('error', event => { if (event.target instanceof HTMLVideoElement) event.stopImmediatePropagation(); }, true);
+  });
+  await signIn(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions', { offline: false, downloadThroughput: 55_000, uploadThroughput: 6_250, latency: 400, connectionType: 'cellular3g' });
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await page.evaluate(() => (window as any).__setMediaReadyState(1));
+    await page.getByRole('button', { name: /Continue learning/ }).click();
+    const video = page.locator('.lesson-modal video');
+    await expect(video).toBeVisible();
+    await video.evaluate(element => element.dispatchEvent(new Event('loadedmetadata')));
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(cycle === 0 ? 5 : 9);
+    await expect(page.locator('.video-buffering-overlay[role="status"]')).toBeVisible();
+    expect(await video.evaluate(element => element.paused)).toBe(true);
+
+    await video.evaluate(element => { element.dispatchEvent(new Event('seeking')); element.dispatchEvent(new Event('seeked')); });
+    await page.evaluate(() => (window as any).__setMediaReadyState(2));
+    await video.evaluate(element => element.dispatchEvent(new Event('canplay')));
+    expect(await video.evaluate(element => element.paused)).toBe(true);
+
+    await page.evaluate(() => (window as any).__setMediaReadyState(3));
+    await video.evaluate(element => element.dispatchEvent(new Event('canplay')));
+    await expect.poll(() => video.evaluate(element => element.paused)).toBe(false);
+    await expect(page.locator('.video-buffering-overlay[role="status"]')).toBeHidden();
+    if (cycle === 0) {
+      await page.getByLabel('Language').selectOption('/api/lessons/11/subtitles/en');
+      await video.evaluate(element => { element.currentTime = 9; element.dispatchEvent(new Event('timeupdate')); });
+      await expect.poll(() => progressFor(mock, 101).last_position_seconds).toBe(9);
+      await page.getByLabel('Language').selectOption('/api/lessons/11/subtitles/fil');
+      await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(9);
+    }
+    const pauseCount = await page.evaluate(() => (window as any).__mediaPauseCalls());
+    await page.getByRole('button', { name: 'Close lesson' }).click();
+    await expect(page.locator('.lesson-modal')).toBeHidden();
+    expect(await page.evaluate(() => (window as any).__mediaPauseCalls())).toBeGreaterThan(pauseCount);
+  }
+  expect(mock.sessionCalls).toBe(3);
+  expect(progressFor(mock, 101).last_position_seconds).toBe(9);
 });
 
 test('retains a failed/offline snapshot in IndexedDB and synchronizes it after reconnect', async ({ page, context }) => {
