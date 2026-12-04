@@ -15,6 +15,13 @@ async function mockAdmin(page: Page) {
 }
 
 async function mockStudent(page: Page) {
+  await page.addInitScript(() => {
+    const positions = new WeakMap<HTMLMediaElement, number>();
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true,
+      get() { return positions.get(this) ?? 0; }, set(value: number) { positions.set(this, value); } });
+    Object.defineProperty(HTMLMediaElement.prototype, 'duration', { configurable: true, get: () => 120 });
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { configurable: true, get: () => 4 });
+  });
   await page.route('**/api/me', route => route.fulfill({ json: { user: { id: 8, name: 'Student', email: 'student@example.test', role: 'student' } } }));
   await page.route('**/api/learning', route => route.fulfill({ json: {
     enrollment: { eligible: false, requirement_enabled: false, category_name: null, lesson_number: 0, status: 'not_started', revision_reason: null },
@@ -31,9 +38,11 @@ async function mockStudent(page: Page) {
     expires_in_seconds: 600, playback_token: 'a'.repeat(64),
   } }));
   await page.route('**/api/lessons/9/subtitles', route => route.fulfill({ json: { tracks: [
-    { language: 'en', label: 'English', url: '/api/lessons/9/subtitles/en' },
+    { language: 'en', label: 'English', url: '/api/lessons/9/subtitles/en', default: false },
+    { language: 'fil', label: 'Filipino', url: '/api/lessons/9/subtitles/fil', default: true },
+    { language: 'es', label: 'Spanish', url: '/api/lessons/9/subtitles/es', default: false },
   ] } }));
-  await page.route('**/api/lessons/9/subtitles/en', route => route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello\n' }));
+  await page.route('**/api/lessons/9/subtitles/**', route => route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nSubtitle cue\n' }));
   await page.route('**/api/lessons/9/video**', route => route.abort());
 }
 
@@ -69,12 +78,18 @@ for (const viewport of [{ width: 1365, height: 900 }, { width: 768, height: 900 
     await expect(page.locator('#student-lesson-questions')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Previous Lesson' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Next Lesson' })).toBeVisible();
-    await expect(page.locator('.cc-toggle')).toContainText('Off');
-    await page.locator('.cc-toggle').click();
-    await expect(page.locator('.cc-toggle')).toContainText('On');
-    await page.locator('#lesson-closed-captions').selectOption('en');
-    await expect(page.locator('#lesson-closed-captions')).toHaveValue('en');
-    await page.locator('.cc-toggle').click();
+    const video = page.locator('video.video');
+    await expect(page.locator('#lesson-closed-captions')).toHaveValue('/api/lessons/9/subtitles/fil');
+    await video.evaluate(element => { element.currentTime = 37; });
+    await page.locator('#lesson-closed-captions').selectOption('/api/lessons/9/subtitles/en');
+    await expect(page.locator('#lesson-closed-captions')).toHaveValue('/api/lessons/9/subtitles/en');
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(37);
+    await page.locator('#lesson-closed-captions').selectOption('/api/lessons/9/subtitles/fil');
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(37);
+    await page.locator('#lesson-closed-captions').selectOption('/api/lessons/9/subtitles/es');
+    await expect(page.locator('#lesson-closed-captions')).toHaveValue('/api/lessons/9/subtitles/es');
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(37);
+    await page.locator('#lesson-closed-captions').selectOption('off');
     await expect(page.locator('.cc-toggle')).toContainText('Off');
     const dimensions = await modal.evaluate(element => {
       const modalRect = element.getBoundingClientRect();

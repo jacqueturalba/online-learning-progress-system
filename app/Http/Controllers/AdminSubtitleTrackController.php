@@ -81,6 +81,7 @@ class AdminSubtitleTrackController extends Controller
             'approved_by' => $current['version']['approved_by'] ?? null,
             'approved_at' => $current['version']['approved_at'] ?? now(),
         ]);
+        $track->refresh();
         return response()->json(['track' => $this->publicTrack($track)]);
     }
 
