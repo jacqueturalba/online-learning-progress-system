@@ -188,6 +188,7 @@ class AdminSubtitleWorkflowController extends Controller
                     'source_english_cues' => $result['source_english_cues'] ?? [],
                     'cues' => $result['subtitle_draft']['cues'] ?? $result['translated_cues'] ?? [],
                     'cue_timed' => is_string($result['subtitle_draft']['srt_path'] ?? null),
+                    'draft_saved' => is_string($result['subtitle_draft']['updated_at'] ?? null),
                     'cue_editor_active' => is_string($generationUuid) && $activeGeneration && $activeGeneration->uuid === $generationUuid
                         && \App\Models\SubtitleGenerationCue::query()->where('generation_id', $activeGeneration->id)->where('language', 'fil')
                             ->where('source_translation_operation_id', $operation->id)->exists(),
