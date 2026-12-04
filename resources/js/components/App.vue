@@ -62,6 +62,10 @@ const enrollment = ref<{eligible:boolean;requirement_enabled:boolean;category_na
 const milestone = ref<LessonMilestone | null>(null), milestoneOpen = ref(false), milestoneDraft = ref(''), milestoneSaving = ref(false), milestoneError = ref('');
 const user = ref<User | null>(null), categories = ref<Category[]>([]), learningLoaded = ref(false), learningLoadFailed = ref(false), loading = ref(true), authenticating = ref(false), registrationRecovery = ref(false), error = ref(''), notice = ref(''), playbackError = ref(''), navigationNotice = ref(''), autoplayBlocked = ref(false), replayRequired = ref(false), selected = ref<Lesson | null>(null), navOpen = ref(false), loginMode = ref(location.pathname !== '/register'), resetMode = ref(false), lessonPages = ref<Record<number, number>>({}), realizationText = ref(''), realizationQuestion = ref(''), realizationNotice = ref(''), realizationError = ref(''), realizationSaving = ref(false);
 const lessonVideo = ref<HTMLVideoElement | null>(null);
+const videoBuffering = ref(false), videoMediaError = ref('');
+let pendingVideoPlayLessonId: number | null = null;
+let pendingResumePosition: { lessonId: number; seconds: number } | null = null;
+const closingVideos = new WeakSet<HTMLVideoElement>();
 const selectedSubtitleLanguage = ref<string>('off');
 const lastSelectedSubtitleLanguage = ref<string>('en');
 function synchronizeSubtitleSelection() {
@@ -139,6 +143,7 @@ const nextLesson = computed(() => nextLessonCandidate.value?.is_unlocked ? nextL
 type PlaybackUpdate = { lessonId: number; positionSeconds: number; isPlaying: boolean };
 const lastSyncOutcome = ref<{ updateId: string; status: string; positionAccepted: boolean } | null>(null);
 let autoplayOnLoad = false;
+let closingLessonModal = false;
 let playbackQueue: Promise<LessonProgress | null> = Promise.resolve(null);
 let lastReportedSecond = -1;
 let playbackToken: string | null = null;
@@ -269,6 +274,7 @@ async function watchLesson(lesson: Lesson, autoplay = true) {
   const priorSession = playbackToken;
   const priorLessonId = selected.value?.id;
   const priorVideo = lessonVideo.value;
+  priorVideo?.pause();
   if (priorVideo && priorLessonId && user.value?.role === 'student') {
     try { await saveLocalProgress({ studentId: user.value.id, lessonId: priorLessonId, durationSeconds: Math.floor(priorVideo.duration || 0), positionSeconds: Math.floor(priorVideo.currentTime), watchedIntervals: [], baseRevision: selected.value?.progress?.sync_revision || 0 }); }
     catch { syncNotice.value = 'This browser could not store the latest lesson position locally.'; }
@@ -280,9 +286,14 @@ async function watchLesson(lesson: Lesson, autoplay = true) {
   selected.value = { ...lesson, video_stream_url: null };
   selectedSubtitleLanguage.value = 'off';
   playbackInitializing.value = false;
+  videoBuffering.value = false;
+  videoMediaError.value = '';
+  pendingVideoPlayLessonId = null;
+  pendingResumePosition = null;
   realizationText.value = lesson.realization_text || ''; realizationQuestion.value = lesson.realization_questions || ''; realizationNotice.value = ''; realizationError.value = '';
   navigationNotice.value = '';
   autoplayOnLoad = autoplay;
+  pendingVideoPlayLessonId = autoplay ? lesson.id : null;
   autoplayBlocked.value = false;
   replayRequired.value = false;
   playbackError.value = '';
@@ -298,6 +309,7 @@ async function watchLesson(lesson: Lesson, autoplay = true) {
     }
     playbackToken = memberPreview ? null : session.playback_token;
     playbackExpiresAt = Date.now() + session.expires_in_seconds * 1000;
+    videoBuffering.value = true;
     selected.value = { ...lesson, video_stream_url: session.video_url, subtitle_tracks: [] };
     if (!memberPreview) schedulePlaybackRenewal(lesson.id);
     void loadSubtitleTracks(lesson.id);
@@ -564,13 +576,63 @@ async function checkConnection() {
 async function resumePlayback(event: Event, lessonId: number) {
   const video = event.currentTarget as HTMLVideoElement;
   const lesson = selected.value?.id === lessonId ? selected.value : null;
-  if (lesson?.progress?.is_completed) video.currentTime = 0;
-  else if (lesson?.progress?.last_position_seconds) video.currentTime = lesson.progress.last_position_seconds;
+  if (!lesson) return;
+  const resumeSeconds = lesson.progress?.is_completed ? 0 : Math.max(0, Number(lesson.progress?.last_position_seconds || 0));
+  if (Math.abs(video.currentTime - resumeSeconds) > 0.5) {
+    pendingResumePosition = { lessonId, seconds: resumeSeconds };
+    video.currentTime = resumeSeconds;
+  } else pendingResumePosition = null;
+  if (autoplayOnLoad) pendingVideoPlayLessonId = lessonId;
+  autoplayOnLoad = false;
   void syncPlayback(event, lessonId, false, true);
-  if (autoplayOnLoad) {
-    autoplayOnLoad = false;
-    await tryPlay(video);
+  startVideoWhenReady(video, lessonId);
+}
+function startVideoWhenReady(video: HTMLVideoElement, lessonId: number) {
+  const resume = pendingResumePosition?.lessonId === lessonId ? pendingResumePosition : null;
+  if (selected.value?.id !== lessonId || lessonVideo.value !== video || video.seeking || resume
+    || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+  videoBuffering.value = false;
+  if (pendingVideoPlayLessonId === lessonId) {
+    pendingVideoPlayLessonId = null;
+    void tryPlay(video);
   }
+}
+function handleVideoCanPlay(event: Event, lessonId: number) {
+  startVideoWhenReady(event.currentTarget as HTMLVideoElement, lessonId);
+}
+function pauseForBuffering(video: HTMLVideoElement, lessonId: number) {
+  if (selected.value?.id !== lessonId) return;
+  videoBuffering.value = true;
+  if (!video.paused && !video.ended) {
+    pendingVideoPlayLessonId = lessonId;
+    video.pause();
+  }
+}
+function handleVideoWaiting(event: Event, lessonId: number) {
+  pauseForBuffering(event.currentTarget as HTMLVideoElement, lessonId);
+}
+function handleVideoStalled(event: Event, lessonId: number) {
+  const video = event.currentTarget as HTMLVideoElement;
+  if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) pauseForBuffering(video, lessonId);
+}
+function handleVideoSeeking(event: Event, lessonId: number) {
+  pauseForBuffering(event.currentTarget as HTMLVideoElement, lessonId);
+}
+function handleVideoSeeked(event: Event, lessonId: number) {
+  const video = event.currentTarget as HTMLVideoElement;
+  if (pendingResumePosition?.lessonId === lessonId && Math.abs(video.currentTime - pendingResumePosition.seconds) <= 0.5) pendingResumePosition = null;
+  startVideoWhenReady(video, lessonId);
+}
+function handleVideoPlaying(event: Event, lessonId: number) {
+  if (selected.value?.id === lessonId) {
+    videoBuffering.value = false;
+    videoMediaError.value = '';
+  }
+}
+function handleVideoError(event: Event, lessonId: number) {
+  if (selected.value?.id !== lessonId) return;
+  videoBuffering.value = false;
+  videoMediaError.value = 'The video could not be loaded. Check your connection and reopen the lesson to try again.';
 }
 async function tryPlay(video: HTMLVideoElement) {
   try {
@@ -594,8 +656,22 @@ async function replayLesson() {
   playbackError.value = '';
   await tryPlay(video);
 }
-function handlePlay(event: Event, lessonId: number) { void syncPlayback(event, lessonId, true, true); }
-function handlePause(event: Event, lessonId: number) { void syncPlayback(event, lessonId, false, true); }
+function handlePlay(event: Event, lessonId: number) {
+  const video = event.currentTarget as HTMLVideoElement;
+  if (selected.value?.id !== lessonId) return;
+  if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || video.seeking) {
+    pendingVideoPlayLessonId = lessonId;
+    videoBuffering.value = true;
+    video.pause();
+    return;
+  }
+  void syncPlayback(event, lessonId, true, true);
+}
+function handlePause(event: Event, lessonId: number) {
+  const video = event.currentTarget as HTMLVideoElement;
+  if (closingVideos.has(video)) return;
+  void syncPlayback(event, lessonId, false, true);
+}
 function handleTimeUpdate(event: Event, lessonId: number) {
   const video = event.currentTarget as HTMLVideoElement;
   if (Math.abs(Math.floor(video.currentTime) - lastReportedSecond) >= 4) {
@@ -619,21 +695,34 @@ async function handleEnded(event: Event, lessonId: number) {
     : 'Lesson complete. Submit your realization above to unlock the next lesson.';
 }
 async function closeLesson() {
+  if (closingLessonModal) return;
+  closingLessonModal = true;
   const video = document.querySelector<HTMLVideoElement>('.lesson-modal video');
   const lessonId = selected.value?.id;
-  if (video && lessonId && user.value?.role === 'student') {
-    let local: OfflineLessonProgress | undefined;
-    try { local = await saveLocalProgress({ studentId: user.value.id, lessonId, durationSeconds: Math.floor(video.duration || selected.value?.duration_seconds || 0), positionSeconds: Math.floor(video.currentTime), watchedIntervals: [], baseRevision: selected.value?.progress?.sync_revision || 0 }); }
-    catch { syncNotice.value = 'This browser could not store the latest lesson position locally.'; }
-    if (local) void postPlaybackUpdate({ lessonId, positionSeconds: Math.floor(video.currentTime), isPlaying: false }, local);
+  const positionSeconds = video ? Math.floor(video.currentTime) : 0;
+  const durationSeconds = Math.floor(video?.duration || selected.value?.duration_seconds || 0);
+  if (video) {
+    closingVideos.add(video);
+    video.pause();
   }
-  const token = playbackToken;
-  clearPlaybackRenewal();
-  playbackToken = null;
-  playbackExpiresAt = 0;
-  selectedSubtitleLanguage.value = 'off';
-  selected.value = null;
-  if (lessonId && token && user.value?.role === 'student') void api(`/api/lessons/${lessonId}/playback-session/revoke`, { method: 'POST', body: JSON.stringify({ playback_token: token }) }).catch(() => undefined);
+  try {
+    if (video && lessonId && user.value?.role === 'student') {
+      let local: OfflineLessonProgress | undefined;
+      try { local = await saveLocalProgress({ studentId: user.value.id, lessonId, durationSeconds, positionSeconds, watchedIntervals: [], baseRevision: selected.value?.progress?.sync_revision || 0 }); }
+      catch { syncNotice.value = 'This browser could not store the latest lesson position locally.'; }
+      if (local) void postPlaybackUpdate({ lessonId, positionSeconds, isPlaying: false }, local);
+    }
+    const token = playbackToken;
+    clearPlaybackRenewal();
+    playbackToken = null;
+    playbackExpiresAt = 0;
+    selectedSubtitleLanguage.value = 'off';
+    pendingVideoPlayLessonId = null;
+    pendingResumePosition = null;
+    videoBuffering.value = false;
+    selected.value = null;
+    if (lessonId && token && user.value?.role === 'student') void api(`/api/lessons/${lessonId}/playback-session/revoke`, { method: 'POST', body: JSON.stringify({ playback_token: token }) }).catch(() => undefined);
+  } finally { closingLessonModal = false; }
 }
 onMounted(() => {
   void loadBranding();
@@ -766,6 +855,6 @@ onMounted(() => {
         <StudentZoom v-else-if="studentPage === 'zoom'" /><StudentProfile v-else :user="user" :enrollment-eligible="enrollment.eligible" @enrollment-submitted="enrollment.status = $event; enrollment.revision_reason = null" />
       </div>
     </section>
-    <div v-if="milestoneOpen && milestone" class="modal-backdrop" @click.self="milestoneOpen=false"><section class="milestone-popup"><button class="modal-close" aria-label="Close discussion notification" @click="milestoneOpen=false"><X :size="19" /></button><p class="eyebrow">UPCOMING ZOOM DISCUSSION</p><h2>{{ milestone.lesson_title }}</h2><img v-if="milestone.image_url" :src="milestone.image_url" alt=""><p>{{ milestone.message }}</p><p>Scheduled {{ new Date(milestone.scheduled_at).toLocaleString() }}</p><a v-if="milestone.join_url" class="primary" :href="milestone.join_url" target="_blank" rel="noopener noreferrer">Join your individual meeting</a><p v-else class="muted">Your personal Zoom registration link is not available yet.</p><template v-if="!milestone.response_submitted"><form class="student-realization-form" @submit.prevent="submitMilestoneResponse"><label for="milestone-response">Questions and expectations for the discussion</label><textarea id="milestone-response" v-model="milestoneDraft" maxlength="10000" minlength="3" required rows="4"></textarea><p v-if="milestoneError" class="error" role="alert">{{milestoneError}}</p><button class="primary" :disabled="milestoneSaving">{{milestoneSaving?"Sending…":"Send questions"}}</button></form></template><p v-else class="success">Your response has been saved.</p></section></div>    <div v-if="selected" class="modal-backdrop" @click.self="closeLesson"><section class="lesson-modal"><button class="modal-close" aria-label="Close lesson" @click="closeLesson"><X :size="19" /></button><p class="eyebrow">LESSON</p><h2>{{ selected.title }}</h2><p class="muted">{{ selected.description || 'Take your time and enjoy this lesson.' }}</p><div class="lesson-modal-columns"><div class="lesson-video-panel"><div v-if="selected.video_stream_url" class="video-player-surface" @contextmenu.prevent><video ref="lessonVideo" class="video" controls controlsList="nodownload" disablePictureInPicture playsinline referrerpolicy="same-origin" :src="selected.video_stream_url" :data-lesson-id="selected.id" @contextmenu.prevent @loadedmetadata="resumePlayback($event, selected.id)" @play="handlePlay($event, selected.id)" @pause="handlePause($event, selected.id)" @timeupdate="handleTimeUpdate($event, selected.id)" @ended="handleEnded($event, selected.id)"><track v-for="track in selected.subtitle_tracks || []" :key="track.url" kind="subtitles" :srclang="track.language" :label="track.label" :src="track.url" :default="track.default"></video></div><div v-else class="video-placeholder"><CirclePlay :size="38" /><span>{{ selected.has_video ? (playbackInitializing ? 'Preparing your lesson video…' : 'Lesson video access is unavailable.') : 'This lesson’s video hasn’t been added yet.' }}</span></div><div v-if="selected.video_stream_url && selected.subtitle_tracks?.length" class="closed-caption-control"><button type="button" class="cc-toggle" :aria-pressed="selectedSubtitleLanguage !== 'off'" @click="toggleSubtitleCaptions">CC <span>{{ selectedSubtitleLanguage === 'off' ? 'Off' : 'On' }}</span></button><label for="lesson-closed-captions">Language</label><select id="lesson-closed-captions" :value="selectedSubtitleLanguage" @change="changeSubtitleLanguage"><option value="off">Off</option><option v-for="track in selected.subtitle_tracks" :key="track.url" :value="track.url">{{ track.label }}</option></select></div></div><div class="lesson-activity-panel"><p v-if="user.role === 'student'" class="connection-status" :class="`connection-${connectionState}`" role="status">{{ connectionState === 'offline' ? 'You are offline. Lesson resume progress is saved on this device and will synchronize when you reconnect.' : connectionState === 'backend' ? 'The learning service is unavailable. Lesson resume progress remains saved on this device.' : connectionState === 'auth' ? 'Sign in again to synchronize saved lesson progress.' : connectionState === 'slow' ? 'Your connection is slow. Progress is saved on this device while synchronization catches up.' : connectionState === 'good' ? (syncNotice || 'Your connection is stable. Lesson progress is being saved.') : (syncNotice || 'Checking the learning service connection…') }}</p><p v-if="playbackError" class="error playback-error" role="status">{{ playbackError }}</p><p v-if="navigationNotice" class="lesson-navigation-notice" role="status">{{ navigationNotice }}</p><button v-if="autoplayBlocked" class="primary continue-button" @click="continueAfterAutoplayBlock">Continue lesson <Play :size="16" fill="currentColor" /></button><button v-if="replayRequired" class="primary continue-button" @click="replayLesson">Replay lesson <Play :size="16" fill="currentColor" /></button><form v-if="user.role === 'student'" class="student-realization-form" @submit.prevent="submitRealization"><label for="student-realization">What is your take away from this lesson?</label><textarea id="student-realization" v-model="realizationText" maxlength="20000" required minlength="3" rows="3" placeholder="Write a short reflection or describe what you practiced."></textarea><label for="student-lesson-questions">Questions about this lesson <span class="optional-label">Optional</span></label><textarea id="student-lesson-questions" v-model="realizationQuestion" maxlength="10000" rows="3" placeholder="Ask a question for your teacher."></textarea><p v-if="realizationNotice" class="success" role="status">{{ realizationNotice }}</p><p v-if="realizationError" class="error" role="alert">{{ realizationError }}</p><button class="primary" :disabled="realizationSaving">{{ realizationSaving ? 'Saving…' : 'Save realization' }}</button></form><p v-if="user.role === 'member'" class="member-preview-note">Preview mode · playback, progress, and reflection are not saved.</p><div class="modal-footer"><span><Clock3 :size="16" /> {{ formatTime(selected.duration_seconds) }}</span><span v-if="selected.progress?.is_completed" class="completed-pill"><Check :size="16" /> Lesson complete</span></div><div v-if="user.role === 'student'" class="lesson-navigation"><button type="button" class="secondary-button" :disabled="!previousLesson" @click="previousLesson && watchLesson(previousLesson, false)">Previous Lesson</button><p v-if="nextLessonCandidate && !selected.progress?.is_completed" class="lesson-navigation-help">Watch at least 50% of this lesson to unlock the next lesson.</p><p v-else-if="nextLessonCandidate && !selected.realization_submitted" class="lesson-navigation-help">Submit your realization above before proceeding to the next lesson.</p><button type="button" class="primary" :disabled="!nextLesson" @click="nextLesson && watchLesson(nextLesson, false)">Next Lesson</button></div></div></div></section></div>
+    <div v-if="milestoneOpen && milestone" class="modal-backdrop" @click.self="milestoneOpen=false"><section class="milestone-popup"><button class="modal-close" aria-label="Close discussion notification" @click="milestoneOpen=false"><X :size="19" /></button><p class="eyebrow">UPCOMING ZOOM DISCUSSION</p><h2>{{ milestone.lesson_title }}</h2><img v-if="milestone.image_url" :src="milestone.image_url" alt=""><p>{{ milestone.message }}</p><p>Scheduled {{ new Date(milestone.scheduled_at).toLocaleString() }}</p><a v-if="milestone.join_url" class="primary" :href="milestone.join_url" target="_blank" rel="noopener noreferrer">Join your individual meeting</a><p v-else class="muted">Your personal Zoom registration link is not available yet.</p><template v-if="!milestone.response_submitted"><form class="student-realization-form" @submit.prevent="submitMilestoneResponse"><label for="milestone-response">Questions and expectations for the discussion</label><textarea id="milestone-response" v-model="milestoneDraft" maxlength="10000" minlength="3" required rows="4"></textarea><p v-if="milestoneError" class="error" role="alert">{{milestoneError}}</p><button class="primary" :disabled="milestoneSaving">{{milestoneSaving?"Sending…":"Send questions"}}</button></form></template><p v-else class="success">Your response has been saved.</p></section></div>    <div v-if="selected" class="modal-backdrop" @click.self="closeLesson"><section class="lesson-modal"><button class="modal-close" aria-label="Close lesson" @click="closeLesson"><X :size="19" /></button><p class="eyebrow">LESSON</p><h2>{{ selected.title }}</h2><p class="muted">{{ selected.description || 'Take your time and enjoy this lesson.' }}</p><div class="lesson-modal-columns"><div class="lesson-video-panel"><div v-if="selected.video_stream_url" class="video-player-surface" @contextmenu.prevent><video ref="lessonVideo" class="video" controls controlsList="nodownload" disablePictureInPicture playsinline referrerpolicy="same-origin" :src="selected.video_stream_url" :data-lesson-id="selected.id" @contextmenu.prevent @loadedmetadata="resumePlayback($event, selected.id)" @loadeddata="handleVideoCanPlay($event, selected.id)" @canplay="handleVideoCanPlay($event, selected.id)" @playing="handleVideoPlaying($event, selected.id)" @waiting="handleVideoWaiting($event, selected.id)" @stalled="handleVideoStalled($event, selected.id)" @seeking="handleVideoSeeking($event, selected.id)" @seeked="handleVideoSeeked($event, selected.id)" @error="handleVideoError($event, selected.id)" @play="handlePlay($event, selected.id)" @pause="handlePause($event, selected.id)" @timeupdate="handleTimeUpdate($event, selected.id)" @ended="handleEnded($event, selected.id)"><track v-for="track in selected.subtitle_tracks || []" :key="track.url" kind="subtitles" :srclang="track.language" :label="track.label" :src="track.url" :default="track.default"></video><div v-if="videoBuffering" class="video-buffering-overlay" role="status">Loading video frames…</div><div v-if="videoMediaError" class="video-buffering-overlay video-buffering-error" role="alert">{{ videoMediaError }}</div></div><div v-else class="video-placeholder"><CirclePlay :size="38" /><span>{{ selected.has_video ? (playbackInitializing ? 'Preparing your lesson video…' : 'Lesson video access is unavailable.') : 'This lesson’s video hasn’t been added yet.' }}</span></div><div v-if="selected.video_stream_url && selected.subtitle_tracks?.length" class="closed-caption-control"><button type="button" class="cc-toggle" :aria-pressed="selectedSubtitleLanguage !== 'off'" @click="toggleSubtitleCaptions">CC <span>{{ selectedSubtitleLanguage === 'off' ? 'Off' : 'On' }}</span></button><label for="lesson-closed-captions">Language</label><select id="lesson-closed-captions" :value="selectedSubtitleLanguage" @change="changeSubtitleLanguage"><option value="off">Off</option><option v-for="track in selected.subtitle_tracks" :key="track.url" :value="track.url">{{ track.label }}</option></select></div></div><div class="lesson-activity-panel"><p v-if="user.role === 'student'" class="connection-status" :class="`connection-${connectionState}`" role="status">{{ connectionState === 'offline' ? 'You are offline. Lesson resume progress is saved on this device and will synchronize when you reconnect.' : connectionState === 'backend' ? 'The learning service is unavailable. Lesson resume progress remains saved on this device.' : connectionState === 'auth' ? 'Sign in again to synchronize saved lesson progress.' : connectionState === 'slow' ? 'Your connection is slow. Progress is saved on this device while synchronization catches up.' : connectionState === 'good' ? (syncNotice || 'Your connection is stable. Lesson progress is being saved.') : (syncNotice || 'Checking the learning service connection…') }}</p><p v-if="playbackError" class="error playback-error" role="status">{{ playbackError }}</p><p v-if="navigationNotice" class="lesson-navigation-notice" role="status">{{ navigationNotice }}</p><button v-if="autoplayBlocked" class="primary continue-button" @click="continueAfterAutoplayBlock">Continue lesson <Play :size="16" fill="currentColor" /></button><button v-if="replayRequired" class="primary continue-button" @click="replayLesson">Replay lesson <Play :size="16" fill="currentColor" /></button><form v-if="user.role === 'student'" class="student-realization-form" @submit.prevent="submitRealization"><label for="student-realization">What is your take away from this lesson?</label><textarea id="student-realization" v-model="realizationText" maxlength="20000" required minlength="3" rows="3" placeholder="Write a short reflection or describe what you practiced."></textarea><label for="student-lesson-questions">Questions about this lesson <span class="optional-label">Optional</span></label><textarea id="student-lesson-questions" v-model="realizationQuestion" maxlength="10000" rows="3" placeholder="Ask a question for your teacher."></textarea><p v-if="realizationNotice" class="success" role="status">{{ realizationNotice }}</p><p v-if="realizationError" class="error" role="alert">{{ realizationError }}</p><button class="primary" :disabled="realizationSaving">{{ realizationSaving ? 'Saving…' : 'Save realization' }}</button></form><p v-if="user.role === 'member'" class="member-preview-note">Preview mode · playback, progress, and reflection are not saved.</p><div class="modal-footer"><span><Clock3 :size="16" /> {{ formatTime(selected.duration_seconds) }}</span><span v-if="selected.progress?.is_completed" class="completed-pill"><Check :size="16" /> Lesson complete</span></div><div v-if="user.role === 'student'" class="lesson-navigation"><button type="button" class="secondary-button" :disabled="!previousLesson" @click="previousLesson && watchLesson(previousLesson, false)">Previous Lesson</button><p v-if="nextLessonCandidate && !selected.progress?.is_completed" class="lesson-navigation-help">Watch at least 50% of this lesson to unlock the next lesson.</p><p v-else-if="nextLessonCandidate && !selected.realization_submitted" class="lesson-navigation-help">Submit your realization above before proceeding to the next lesson.</p><button type="button" class="primary" :disabled="!nextLesson" @click="nextLesson && watchLesson(nextLesson, false)">Next Lesson</button></div></div></div></section></div>
   </div>
 </template>
