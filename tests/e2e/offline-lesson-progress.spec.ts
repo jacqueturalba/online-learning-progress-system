@@ -203,6 +203,51 @@ test('waits for the restored seek and video data before playback across repeated
   expect(progressFor(mock, 101).last_position_seconds).toBe(9);
 });
 
+test('starts the video session without waiting for local progress storage', async ({ page }) => {
+  const mock: MockPortal = { userId: 101, progressCalls: [], progressByUser: new Map(), revisionByUser: new Map(), updateIds: new Set() };
+  await installPortalMocks(page, mock);
+  await signIn(page);
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('student-lesson-progress-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const transaction = db.transaction('progress', 'readwrite');
+    const store = transaction.objectStore('progress');
+    const keepBusy = () => {
+      const request = store.get([101, 11]);
+      request.onsuccess = keepBusy;
+    };
+    keepBusy();
+    (window as any).__blockedProgressTransaction = transaction;
+    (window as any).__blockedProgressDatabase = db;
+  });
+
+  await page.getByRole('button', { name: /Continue learning/ }).click();
+  await expect(page.locator('.lesson-modal video')).toBeVisible();
+  await expect.poll(() => mock.sessionCalls || 0).toBe(1);
+  await page.evaluate(() => {
+    (window as any).__blockedProgressTransaction.abort();
+    (window as any).__blockedProgressDatabase.close();
+  });
+});
+
+test('shows a retry when video loading fails without moving the player', async ({ page }) => {
+  const mock: MockPortal = { userId: 101, progressCalls: [], progressByUser: new Map(), revisionByUser: new Map(), updateIds: new Set() };
+  await installPortalMocks(page, mock);
+  await signIn(page);
+  const video = await openLesson(page);
+  const before = await video.boundingBox();
+  await video.evaluate(element => element.dispatchEvent(new Event('error')));
+  await expect(page.getByText(/We couldn’t load the video/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  expect(await video.boundingBox()).toEqual(before);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => mock.sessionCalls || 0).toBe(2);
+  await expect(page.locator('.lesson-modal video')).toBeVisible();
+});
+
 test('retains a failed/offline snapshot in IndexedDB and synchronizes it after reconnect', async ({ page, context }) => {
   const mock: MockPortal = { userId: 101, failProgress: false, progressCalls: [], progressByUser: new Map(), revisionByUser: new Map(), updateIds: new Set() };
   const control = await installPortalMocks(page, mock);
@@ -210,8 +255,9 @@ test('retains a failed/offline snapshot in IndexedDB and synchronizes it after r
   const video = await openLesson(page);
   control.setFail(true);
   await context.setOffline(true);
+  await video.evaluate(element => Object.defineProperty(element, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_FUTURE_DATA }));
   const beforePlaybackRequest = mock.progressCalls.length;
-  await video.evaluate(element => element.dispatchEvent(new Event('play')));
+  await video.evaluate(element => element.play());
   await expect.poll(() => mock.progressCalls.length).toBeGreaterThan(beforePlaybackRequest);
   await video.evaluate(element => (window as any).__advanceClock(2000));
   await video.evaluate(element => { element.currentTime = 4; element.dispatchEvent(new Event('timeupdate')); });
@@ -221,11 +267,14 @@ test('retains a failed/offline snapshot in IndexedDB and synchronizes it after r
     if (indexedDB.databases && !(await indexedDB.databases()).some(db => db.name === 'student-lesson-progress-v1')) return null;
     const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('student-lesson-progress-v1'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
     return await new Promise<any>(resolve => { const r = db.transaction('progress').objectStore('progress').get([101, 11]); r.onsuccess = () => { db.close(); resolve(r.result); }; });
-  })).toMatchObject({ positionSeconds: 42, pending: true, studentId: 101, lessonId: 11, watchedIntervals: [[0, 4]] });
+  })).toMatchObject({ positionSeconds: 42, pending: true, studentId: 101, lessonId: 11, watchedIntervals: [[0, 4]], offlineWatchedIntervals: [[0, 4]] });
+  await expect(page.getByText(/Saved on this device · Awaiting verification/)).toBeVisible();
+  await expect(page.getByText(/Offline parts saved: 4%/)).toBeVisible();
   control.setFail(false);
   await context.setOffline(false);
   await expect.poll(() => progressFor(mock, 101).last_position_seconds, { timeout: 15000 }).toBe(42);
-  await expect(page.getByText(/synchronized|saved on this device/i).first()).toBeVisible();
+  await expect(page.getByText(/Your saved position is up to date/)).toBeVisible();
+  await expect(page.getByText(/watch the parts you viewed offline again while online/)).toBeVisible();
   expect(progressFor(mock, 101).watched_seconds || 0).toBe(0);
   expect(mock.progressCalls.some(call => call.sync?.update_id && call.sync?.playback_session_id)).toBe(true);
 });
@@ -272,7 +321,7 @@ test('keeps the later server revision when two tabs submit delayed progress out 
 
   await videoA.evaluate(element => { element.currentTime = 80; element.dispatchEvent(new Event('timeupdate')); });
   hold.release();
-  await expect(page.getByText(/newer progress update exists on another tab or device/i)).toBeVisible();
+  await expect(page.getByText(/Your saved progress is safe\. A newer saved position is being kept\./i)).toBeVisible();
   expect(progressFor(mock, 101).last_position_seconds).toBe(30);
   const sessionA = first.calls.find(call => call.sync)?.sync.playback_session_id;
   const sessionB = second.calls.map(call => call.sync?.playback_session_id).find(id => id && id !== sessionA);

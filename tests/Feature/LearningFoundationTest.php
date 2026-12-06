@@ -252,6 +252,27 @@ it('does not grant watch time or completion for an arbitrary seek or duration cl
         ->assertOk()->assertJsonPath('progress.is_completed', false);
 });
 
+it('keeps resume position, furthest position, and unique verified coverage independent', function () {
+    $category = makeCategory();
+    $lesson = makeLesson($category, duration: 100);
+    $student = makeStudent();
+    $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 0, 'is_playing' => true])->assertOk();
+    $this->travel(10)->seconds();
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => true])
+        ->assertOk()->assertJsonPath('progress.watched_seconds', 10);
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 80, 'is_playing' => false])
+        ->assertOk()->assertJsonPath('progress.furthest_position_seconds', 80)
+        ->assertJsonPath('progress.watched_seconds', 10);
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 5, 'is_playing' => false])
+        ->assertOk()->assertJsonPath('progress.last_position_seconds', 5)
+        ->assertJsonPath('progress.furthest_position_seconds', 80);
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 5, 'is_playing' => true])->assertOk();
+    $this->travel(5)->seconds();
+    $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => true])
+        ->assertOk()->assertJsonPath('progress.watched_seconds', 10)
+        ->assertJsonPath('progress.furthest_position_seconds', 80);
+});
+
 it('synchronizes progress idempotently and stores offline intervals as unverified metadata only', function () {
     $category = makeCategory();
     $lesson = makeLesson($category, duration: 100);
@@ -297,6 +318,7 @@ it('completes after server-timed playback and keeps one progress record on repea
     $category = makeCategory();
     $lesson = makeLesson($category);
     $student = makeStudent();
+    StudentRealization::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'realization' => 'I practiced this lesson.', 'submitted_at' => now()]);
 
     $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 0, 'is_playing' => true])->assertOk();
     for ($second = 10; $second <= 90; $second += 10) {
@@ -320,6 +342,7 @@ it('marks categories complete from their published lessons and clears stale comp
     $first = makeLesson($category, 'Lesson one', 1);
     $student = makeStudent();
     $completeLesson = function (Lesson $lesson) use ($student) {
+        StudentRealization::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'realization' => 'I practiced this lesson.', 'submitted_at' => now()]);
         $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 0, 'is_playing' => true])->assertOk();
         for ($second = 10; $second <= 90; $second += 10) {
             $this->travel(10)->seconds();
@@ -336,6 +359,61 @@ it('marks categories complete from their published lessons and clears stale comp
     ])->assertCreated();
 
     expect(StudentCategoryProgress::where('student_id', $student->id)->where('category_id', $category->id)->value('completed_at'))->toBeNull();
+});
+
+it('applies per-lesson watch thresholds, recognizes a lowered threshold, and preserves completed status', function () {
+    $admin = makeAdmin();
+    $category = makeCategory();
+    $first = makeLesson($category, 'Higher threshold', 1);
+    $second = makeLesson($category, 'Default threshold', 2);
+    $student = makeStudent();
+    $first->update(['is_published' => false, 'required_watch_percentage' => 70]);
+    StudentRealization::create(['student_id' => $student->id, 'lesson_id' => $first->id, 'realization' => 'I practiced this lesson.', 'submitted_at' => now()]);
+    $progress = StudentLessonProgress::create([
+        'student_id' => $student->id, 'lesson_id' => $first->id, 'last_position_seconds' => 60,
+        'furthest_position_seconds' => 70, 'watched_seconds' => 60, 'progress_percentage' => 60,
+        'verified_watched_intervals' => [[0, 60]], 'is_completed' => false,
+    ]);
+
+    $this->actingAs($admin)->putJson("/api/admin/lessons/{$first->id}", ['required_watch_percentage' => 50])->assertOk();
+    expect($progress->fresh()->is_completed)->toBeTrue();
+    expect($progress->fresh()->last_position_seconds)->toBe(60);
+    expect($progress->fresh()->furthest_position_seconds)->toBe(70);
+    $this->actingAs($student)->getJson('/api/learning')->assertJsonPath('categories.0.lessons.0.required_watch_percentage', 50);
+    expect($second->fresh()->required_watch_percentage)->toBe(50);
+
+    $this->actingAs($admin)->putJson("/api/admin/lessons/{$first->id}", ['required_watch_percentage' => 100])->assertOk();
+    expect($progress->fresh()->is_completed)->toBeTrue();
+    expect($progress->fresh()->completed_at)->not->toBeNull();
+});
+
+it('defaults new lessons to 50 percent and validates per-lesson threshold bounds', function () {
+    $admin = makeAdmin();
+    $category = makeCategory();
+    $this->actingAs($admin)->postJson('/api/admin/lessons', [
+        'category_id' => $category->id, 'title' => 'Default threshold lesson',
+    ])->assertCreated()->assertJsonPath('lesson.required_watch_percentage', 50);
+    $this->postJson('/api/admin/lessons', [
+        'category_id' => $category->id, 'title' => 'Custom threshold lesson', 'required_watch_percentage' => 70,
+    ])->assertCreated()->assertJsonPath('lesson.required_watch_percentage', 70);
+    $this->postJson('/api/admin/lessons', [
+        'category_id' => $category->id, 'title' => 'Invalid threshold lesson', 'required_watch_percentage' => 101,
+    ])->assertUnprocessable()->assertJsonValidationErrors('required_watch_percentage');
+});
+
+it('requires a realization before actual watch coverage completes a lesson', function () {
+    $category = makeCategory();
+    $lesson = makeLesson($category);
+    $student = makeStudent();
+    $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 0, 'is_playing' => true])->assertOk();
+    for ($second = 10; $second <= 60; $second += 10) {
+        $this->travel(10)->seconds();
+        $response = $this->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => $second, 'is_playing' => true])->assertOk();
+    }
+    expect((float) $response->json('progress.progress_percentage'))->toBe(60.0);
+    $response->assertJsonPath('progress.is_completed', false);
+    $this->postJson("/api/lessons/{$lesson->id}/realizations", ['realization' => 'I practiced this lesson.'])->assertCreated();
+    expect(StudentLessonProgress::firstOrFail()->is_completed)->toBeTrue();
 });
 
 it('rejects publishing a lesson without a positive duration', function () {

@@ -45,12 +45,13 @@ class LearningController extends Controller
                     'video_stream_url' => null,
                     'has_video' => (bool) $lesson->video_path,
                     'duration_seconds' => $lesson->duration_seconds,
+                    'required_watch_percentage' => (int) ($lesson->required_watch_percentage ?? 50),
                     'sort_order' => $lesson->sort_order,
                     'is_unlocked' => $isUnlocked,
                     'realization_submitted' => $hasRealization,
                     'realization_questions' => $lesson->realizations->first()?->questions,
                     'realization_text' => $lesson->realizations->first()?->realization,
-                    'progress' => $progress ? ['last_position_seconds' => $progress->last_position_seconds, 'watched_seconds' => $progress->watched_seconds, 'progress_percentage' => $progress->progress_percentage, 'is_completed' => $progress->is_completed, 'last_watched_at' => $progress->last_watched_at, 'sync_revision' => (int) ($progress->sync_revision ?? 0)] : null,
+                    'progress' => $progress ? ['last_position_seconds' => $progress->last_position_seconds, 'furthest_position_seconds' => (int) ($progress->furthest_position_seconds ?? $progress->last_position_seconds), 'verified_watched_intervals' => $progress->verified_watched_intervals ?? [], 'watched_seconds' => $progress->watched_seconds, 'progress_percentage' => $progress->progress_percentage, 'is_completed' => $progress->is_completed, 'last_watched_at' => $progress->last_watched_at, 'sync_revision' => (int) ($progress->sync_revision ?? 0)] : null,
                 ];
             });
 
@@ -419,12 +420,18 @@ class LearningController extends Controller
 
             // Credit only plausible, forward playback observed between server-timed heartbeats.
             // A seek can update the resume pointer, but cannot accrue watch time for the jump.
-            if ($progress->is_playing && $positionAdvance >= 0 && $positionAdvance <= ($elapsedSeconds * 2) + 2) {
-                $progress->watched_seconds = min($duration, (int) $progress->watched_seconds + min($elapsedSeconds, $positionAdvance, 15));
+            if ($progress->is_playing && $positionAdvance > 0 && $positionAdvance <= ($elapsedSeconds * 2) + 2) {
+                $creditedEnd = min($position, $previousPosition + min($elapsedSeconds, $positionAdvance, 15));
+                $this->mergeVerifiedIntervals($progress, [[$previousPosition, $creditedEnd]], $duration);
             }
 
             $progress->last_position_seconds = $position;
-            $progress->progress_percentage = round(min(100, ((int) $progress->watched_seconds / $duration) * 100), 2);
+            $progress->furthest_position_seconds = max((int) ($progress->furthest_position_seconds ?? 0), $previousPosition, $position);
+            // Retain the legacy server-verified watched-time total for existing records; new intervals
+            // use a union so replaying the same segment never adds coverage again.
+            $coveredSeconds = max((int) ($progress->watched_seconds ?? 0), $this->verifiedCoverageSeconds($progress->verified_watched_intervals ?? []));
+            $progress->watched_seconds = $coveredSeconds;
+            $progress->progress_percentage = round(min(100, ($coveredSeconds / $duration) * 100), 2);
             $progress->started_at ??= $now;
             $progress->last_watched_at = $now;
             $progress->is_playing = $data['is_playing'];
@@ -435,7 +442,8 @@ class LearningController extends Controller
                 $this->mergeUnverifiedIntervals($progress, $sync['watched_intervals'] ?? [], $duration);
             }
 
-            $complete = $progress->watched_seconds >= (int) ceil($duration * 0.5);
+            $hasRealization = DB::table('student_realizations')->where('student_id', $request->user()->id)->where('lesson_id', $lesson->id)->exists();
+            $complete = $coveredSeconds >= (int) ceil($duration * ((int) ($lesson->required_watch_percentage ?? 50) / 100)) && $hasRealization;
             if ($complete) {
                 $newlyCompleted = !$progress->is_completed;
                 $progress->is_completed = true;
@@ -484,6 +492,29 @@ class LearningController extends Controller
             else $merged[] = $interval;
         }
         $progress->unverified_watched_intervals = array_slice($merged, 0, 1000);
+    }
+
+    private function mergeVerifiedIntervals(StudentLessonProgress $progress, array $incoming, int $duration): void
+    {
+        $intervals = $progress->verified_watched_intervals ?? [];
+        foreach ($incoming as $interval) {
+            $start = max(0, min($duration, (int) floor((float) $interval[0])));
+            $end = max(0, min($duration, (int) ceil((float) $interval[1])));
+            if ($end > $start) $intervals[] = [$start, $end];
+        }
+        usort($intervals, fn ($a, $b) => $a[0] <=> $b[0]);
+        $merged = [];
+        foreach ($intervals as $interval) {
+            $last = count($merged) - 1;
+            if ($last >= 0 && $interval[0] <= $merged[$last][1] + 1) $merged[$last][1] = max($merged[$last][1], $interval[1]);
+            else $merged[] = $interval;
+        }
+        $progress->verified_watched_intervals = array_slice($merged, 0, 1000);
+    }
+
+    private function verifiedCoverageSeconds(array $intervals): int
+    {
+        return array_sum(array_map(fn ($interval) => max(0, (int) $interval[1] - (int) $interval[0]), $intervals));
     }
 
     public function students()
