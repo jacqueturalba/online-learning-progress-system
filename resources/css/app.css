@@ -943,13 +943,27 @@ form.student-profile-edit input {
 .lesson-video-panel .video-player-surface, .lesson-video-panel .video-placeholder { width: 100%; min-width: 0; margin: 0; }
 .lesson-video-panel .video-player-surface { position: relative; }
 .video-buffering-overlay { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; padding: 18px; border-radius: 9px; background: rgb(23 36 29 / 78%); color: #f7fafc; text-align: center; font-size: 14px; pointer-events: none; }
-.video-buffering-error { background: rgb(23 36 29 / 88%); }
+.video-buffering-error { background: rgb(23 36 29 / 88%); pointer-events: auto; grid-auto-rows: max-content; align-content: center; gap: 12px; }
+.video-buffering-error .secondary-button { justify-self: center; }
 .lesson-video-panel .video, .lesson-video-panel .video-placeholder {
   display: block; box-sizing: border-box; width: 100%; max-width: 100%; height: auto;
   aspect-ratio: 16 / 9; object-fit: contain;
 }
 .lesson-video-panel .closed-caption-control { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
 .lesson-activity-panel { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
+.lesson-status-area { box-sizing: border-box; height: 132px; min-height: 132px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+.lesson-status-area > p { flex: 0 0 auto; margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+.lesson-status-area > .connection-status { width: 100%; box-sizing: border-box; }
+.lesson-status-area > .connection-status { padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; background: #eef7f3; color: #245b42; }
+.lesson-status-area > .connection-status.connection-slow, .lesson-status-area > .connection-status.connection-auth { background: #fff7e8; color: #76520b; }
+.lesson-status-area > .connection-status.connection-offline, .lesson-status-area > .connection-status.connection-backend { background: #fff0ef; color: #8b3028; }
+.lesson-status-area > .continue-button { align-self: flex-start; margin: 0; }
+.lesson-status-area > .playback-error, .lesson-status-area > .lesson-navigation-notice { padding: 8px 10px; border-radius: 8px; line-height: 1.4; }
+.offline-pending-status { display: grid; gap: 5px; padding: 8px 10px; border-radius: 8px; background: #fff7e8; color: #76520b; line-height: 1.35; }
+.offline-pending-status strong { font-size: 13px; }
+.offline-pending-status span { font-size: 12px; }
+.realization-status-area { box-sizing: border-box; height: 42px; min-height: 42px; overflow: auto; }
+.realization-status-area > p { margin: 0; overflow-wrap: anywhere; }
 .lesson-activity-panel > .connection-status { width: 100%; box-sizing: border-box; margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; background: #eef7f3; color: #245b42; }
 .lesson-activity-panel > .connection-slow .connection-status, .lesson-activity-panel > .connection-status.connection-slow { background: #fff7e8; color: #76520b; }
 .lesson-activity-panel > .connection-offline .connection-status, .lesson-activity-panel > .connection-status.connection-offline, .lesson-activity-panel > .connection-backend .connection-status, .lesson-activity-panel > .connection-status.connection-backend { background: #fff0ef; color: #8b3028; }

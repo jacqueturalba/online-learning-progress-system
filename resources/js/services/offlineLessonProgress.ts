@@ -1,6 +1,7 @@
 export type OfflineLessonProgress = {
   studentId: number; lessonId: number; durationSeconds: number; positionSeconds: number;
   watchedIntervals: Array<[number, number]>; playbackSessionId: string; updateId: string;
+  offlineWatchedIntervals?: Array<[number, number]>;
   sequence: number; baseRevision: number; updatedAt: number; pending: boolean; syncStatus: 'pending' | 'synced' | 'conflict';
 };
 
@@ -33,7 +34,17 @@ export async function readLocalProgress(studentId: number, lessonId: number) {
   return await transact<OfflineLessonProgress | undefined>('readonly', store => store.get([studentId, lessonId]));
 }
 
-export async function saveLocalProgress(input: Omit<OfflineLessonProgress, 'playbackSessionId' | 'updateId' | 'sequence' | 'updatedAt' | 'pending' | 'syncStatus'>) {
+function mergeIntervals(intervals: Array<[number, number]>): Array<[number, number]> {
+  const merged: Array<[number, number]> = [];
+  for (const interval of intervals.filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start).sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1];
+    if (last && interval[0] <= last[1] + 1) last[1] = Math.max(last[1], interval[1]);
+    else merged.push([...interval]);
+  }
+  return merged;
+}
+
+export async function saveLocalProgress(input: Omit<OfflineLessonProgress, 'playbackSessionId' | 'updateId' | 'sequence' | 'updatedAt' | 'pending' | 'syncStatus' | 'offlineWatchedIntervals'> & { offlinePlayback?: boolean }) {
   const db = await openDatabase();
   return new Promise<OfflineLessonProgress>((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
@@ -41,18 +52,12 @@ export async function saveLocalProgress(input: Omit<OfflineLessonProgress, 'play
     const get = store.get([input.studentId, input.lessonId]);
     let record: OfflineLessonProgress;
     get.onsuccess = () => {
+      const { offlinePlayback, ...progressInput } = input;
       const previous = get.result as OfflineLessonProgress | undefined;
-      const intervals = [...(previous?.watchedIntervals || []), ...input.watchedIntervals]
-        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start)
-        .sort((a, b) => a[0] - b[0]);
-      const merged: Array<[number, number]> = [];
-      for (const interval of intervals) {
-        const last = merged[merged.length - 1];
-        if (last && interval[0] <= last[1] + 1) last[1] = Math.max(last[1], interval[1]);
-        else merged.push([...interval]);
-      }
+      const merged = mergeIntervals([...(previous?.watchedIntervals || []), ...input.watchedIntervals]);
+      const offlineWatchedIntervals = mergeIntervals([...(previous?.offlineWatchedIntervals || []), ...(offlinePlayback ? input.watchedIntervals : [])]);
       record = {
-        ...input, playbackSessionId: tabSessionId, updateId: uniqueId(), watchedIntervals: merged,
+        ...progressInput, playbackSessionId: tabSessionId, updateId: uniqueId(), watchedIntervals: merged, offlineWatchedIntervals,
         sequence: (previous?.sequence || 0) + 1, updatedAt: Date.now(), pending: true, syncStatus: 'pending',
       };
       store.put(record);

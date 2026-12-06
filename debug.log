@@ -1,1 +1,70 @@
-[1106/210145.210:WARNING:net\spdy\spdy_session.cc:3185] Received HEADERS for invalid stream 1
+[1106/210145.210:WARNING:net\spdy\spdy_session.cc:3185] Received HEADERS for invalid stream 1[1206/195254.966:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195255.439:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195255.723:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195424.260:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195424.573:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195424.590:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195425.122:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195425.422:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195425.813:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195427.119:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195427.438:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195428.055:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195429.044:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195429.878:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195430.761:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195430.955:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.955:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.955:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195430.971:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195458.191:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195551.816:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195611.594:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195611.675:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195611.880:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195612.128:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195612.411:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195613.508:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195614.284:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195614.519:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195615.219:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195616.064:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195616.482:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195616.596:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.161:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195617.389:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1206/195750.642:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195750.672:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195750.987:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195751.178:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195751.543:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195752.591:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195753.487:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195753.787:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195753.987:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195754.476:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195755.212:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195755.951:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195756.380:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN
+[1206/195757.014:WARNING:media\filters\ffmpeg_demuxer.cc:1285] PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN

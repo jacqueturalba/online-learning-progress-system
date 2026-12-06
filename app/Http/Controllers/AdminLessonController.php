@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Category;
 use App\Models\Lesson;
 use App\Models\StudentCategoryProgress;
+use App\Models\StudentLessonProgress;
+use App\Services\StudentPaceGroupAssigner;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -62,9 +64,10 @@ class AdminLessonController extends Controller
         return response()->json(['lesson' => $lesson->load('category:id,name')->loadCount('progress')], 201);
     }
 
-    public function update(Request $request, Lesson $lesson)
+    public function update(Request $request, Lesson $lesson, StudentPaceGroupAssigner $paceGroups)
     {
         $oldCategoryId = $lesson->category_id;
+        $oldRequiredPercentage = (int) ($lesson->required_watch_percentage ?? 50);
         $data = $this->validatedLesson($request, $lesson);
         $oldPath = $lesson->video_path;
         $oldThumbnail = $lesson->thumbnail_path;
@@ -82,6 +85,24 @@ class AdminLessonController extends Controller
         }
         if ($newPath && $oldPath && $oldPath !== $newPath) Storage::disk('local')->delete($oldPath);
         if (($newThumbnail || $request->boolean('remove_thumbnail')) && $oldThumbnail && $oldThumbnail !== $newThumbnail) Storage::disk('public')->delete($oldThumbnail);
+        if ((int) $lesson->required_watch_percentage !== $oldRequiredPercentage) {
+            $requiredSeconds = $lesson->duration_seconds ? (int) ceil($lesson->duration_seconds * ((int) $lesson->required_watch_percentage / 100)) : PHP_INT_MAX;
+            $progressRows = StudentLessonProgress::where('lesson_id', $lesson->id)->where('is_completed', false)->get();
+            $newlyCompletedStudents = [];
+            foreach ($progressRows as $progress) {
+                $coverage = max((int) $progress->watched_seconds, array_sum(array_map(fn ($interval) => max(0, (int) $interval[1] - (int) $interval[0]), $progress->verified_watched_intervals ?? [])));
+                $hasRealization = DB::table('student_realizations')->where('student_id', $progress->student_id)->where('lesson_id', $lesson->id)->exists();
+                if ($coverage < $requiredSeconds || !$hasRealization) continue;
+                $progress->is_completed = true;
+                $progress->completed_at ??= now();
+                $progress->save();
+                $newlyCompletedStudents[] = (int) $progress->student_id;
+            }
+            foreach (array_unique($newlyCompletedStudents) as $studentId) {
+                StudentCategoryProgress::refreshForStudentCategory($studentId, $lesson->category_id);
+                $paceGroups->recalculateStudent($studentId);
+            }
+        }
         StudentCategoryProgress::refreshForCategory($oldCategoryId);
         if ($lesson->category_id !== $oldCategoryId) StudentCategoryProgress::refreshForCategory($lesson->category_id);
 
@@ -142,6 +163,7 @@ class AdminLessonController extends Controller
             'remove_thumbnail' => ['sometimes', 'boolean'],
             'description' => ['sometimes', 'nullable', 'string'],
             'duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'required_watch_percentage' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'sort_order' => ['sometimes', 'integer', 'min:0'],
             'is_published' => ['sometimes', 'boolean'],
         ], [
@@ -165,6 +187,7 @@ class AdminLessonController extends Controller
             if ($existing->exists()) throw ValidationException::withMessages(['sort_order' => 'This order is already used within the category.']);
         }
 
+        if (!$partial && !array_key_exists('required_watch_percentage', $data)) $data['required_watch_percentage'] = 50;
         if (!$partial && !array_key_exists('is_published', $data)) $data['is_published'] = false;
         return $data;
     }
