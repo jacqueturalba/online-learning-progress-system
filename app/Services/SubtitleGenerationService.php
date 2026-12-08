@@ -29,7 +29,7 @@ class SubtitleGenerationService
     }
 
     /** Every call starts a new generation; retries should retain and pass its UUID. */
-    public function start(Lesson $lesson, string $processingMethod, string $sourceVideoFingerprint): SubtitleGeneration
+    public function start(Lesson $lesson, string $processingMethod, string $sourceVideoFingerprint, bool $replaceApproved = false, bool $rejectInProgress = false): SubtitleGeneration
     {
         if (!isset(self::PROVIDER_BY_METHOD[$processingMethod])) {
             throw new RuntimeException('The subtitle processing method is not supported.');
@@ -50,10 +50,17 @@ class SubtitleGenerationService
         }
 
         try {
-            return DB::transaction(function () use ($lesson, $processingMethod, $sourceVideoFingerprint, $uuid, $workspace): SubtitleGeneration {
+            return DB::transaction(function () use ($lesson, $processingMethod, $sourceVideoFingerprint, $uuid, $workspace, $replaceApproved, $rejectInProgress): SubtitleGeneration {
                 $lockedLesson = Lesson::query()->whereKey($lesson->id)->lockForUpdate()->firstOrFail();
                 $activeUuid = $lockedLesson->active_subtitle_generation_uuid;
                 if (is_string($activeUuid) && $activeUuid !== '') {
+                    $activeGeneration = SubtitleGeneration::query()->where('lesson_id', $lockedLesson->id)->where('uuid', $activeUuid)->lockForUpdate()->first();
+                    if ($rejectInProgress && $activeGeneration && in_array($activeGeneration->status, ['queued', 'preparing', 'prepared', 'transcribing'], true)) {
+                        throw new RuntimeException('English subtitle generation is already in progress.');
+                    }
+                    if ($activeGeneration?->status === 'english_approved' && !$replaceApproved) {
+                        throw new RuntimeException('Confirm replacement before generating over the existing approved English subtitles.');
+                    }
                     SubtitleGeneration::query()->where('lesson_id', $lockedLesson->id)->where('uuid', $activeUuid)
                         ->whereNotIn('status', ['completed', 'failed', 'superseded', 'english_approved'])
                         ->update(['status' => 'superseded', 'superseded_at' => now(), 'updated_at' => now()]);

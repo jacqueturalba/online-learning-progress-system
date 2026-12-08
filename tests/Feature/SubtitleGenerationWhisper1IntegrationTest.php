@@ -75,6 +75,8 @@ it('starts a fresh generation for each Whisper-1 request with a fixed method and
     config(['queue.default' => 'database']);
 
     $first = $this->actingAs($admin)->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-workflow/transcribe')->assertAccepted();
+    $this->actingAs($admin)->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-workflow/transcribe')->assertUnprocessable();
+    app(SubtitleGenerationService::class)->updateGenerationStatus($first->json('generation_uuid'), 'failed', 'FixtureFailure', 'retry fixture');
     SubtitleProcessingMethod::save(SubtitleProcessingMethod::STANDARD);
     expect(SubtitleGeneration::query()->where('uuid', $first->json('generation_uuid'))->value('processing_method'))
         ->toBe(SubtitleProcessingMethod::OPENAI_WHISPER1);
@@ -220,6 +222,7 @@ it('executes a generation-bound fake Whisper-1 response without creating a per-c
         ->and(AiOperationUsage::query()->where('service', 'whisperx_alignment')->count())->toBe(0)
         ->and(Storage::disk('local')->allFiles($generation->workspace_reference))->not->toContain($generation->workspace_reference.'/1.srt');
     Http::assertSentCount(1);
+    Http::assertSent(fn ($request) => str_ends_with($request->url(), '/audio/transcriptions'));
 });
 
 it('does not call the provider or publish results from a stale generation job', function () {
@@ -241,6 +244,7 @@ it('does not call the provider or publish results from a stale generation job', 
         'result' => ['processing_method' => SubtitleProcessingMethod::OPENAI_WHISPER1,
             'generation_uuid' => $old->uuid, 'generation_chunk_index' => 1],
     ]);
+    $generations->updateGenerationStatus($old->uuid, 'failed', 'FixtureFailure', 'stale fixture');
     $new = $generations->start($lesson, SubtitleProcessingMethod::OPENAI_WHISPER1, hash('sha256', 'video'));
     $payload = ['service' => 'transcription', 'lesson_id' => $lesson->id,
         'generation_uuid' => $old->uuid, 'generation_chunk_index' => 1];

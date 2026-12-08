@@ -70,6 +70,12 @@ class SubtitleGenerationAggregator
                     $this->build($lockedGeneration, $lockedChunks),
             )) return 'stale';
             return 'ready';
+        } catch (UnexpectedSubtitleLanguageException $exception) {
+            $this->generations->recordAggregationDiagnostics($generationUuid, [
+                'state' => 'unexpected_language', 'detected_script' => 'Hangul',
+                'warning' => $exception->getMessage(),
+            ], true, 'UnexpectedSubtitleLanguage', $exception->getMessage());
+            return 'failed';
         } catch (UnresolvedWordTimestampsException $exception) {
             $this->generations->recordAggregationDiagnostics($generationUuid, [
                 'state' => 'needs_timestamp_review', 'unresolved_timestamp_count' => count($exception->issues),
@@ -136,6 +142,17 @@ class SubtitleGenerationAggregator
             ($a['start'] <=> $b['start']) ?: ($a['end'] <=> $b['end']) ?: ($a['chunk_index'] <=> $b['chunk_index']) ?: ($a['source_word_index'] <=> $b['source_word_index']));
         if ($allWords === []) throw new RuntimeException('The aggregate contains no usable timed words.');
         $this->validateLessonWords($allWords, $expectedStart, $expectedEnd);
+
+        // Reject only substantial Hangul output. English transcripts may contain
+        // foreign names, so isolated non-Latin words are not enough to block review.
+        $transcriptText = implode(' ', array_map(fn (SubtitleGenerationChunk $chunk): string =>
+            (string) ($chunk->normalized_result['text'] ?? ''), $chunks));
+        preg_match_all('/\\p{Hangul}/u', $transcriptText, $hangulMatches);
+        $hangulCount = count($hangulMatches[0]);
+        $letterCount = preg_match_all('/\\p{L}/u', $transcriptText);
+        if ($hangulCount >= 5 && $letterCount > 0 && ($hangulCount / $letterCount) >= 0.35) {
+            throw new UnexpectedSubtitleLanguageException('Whisper-1 returned substantial Korean text for an English subtitle request. The draft was held back from review and existing approved subtitles were preserved. Check the audio source and retry.');
+        }
 
         $cues = $this->makeCues($allWords);
         $this->validateCues($cues, $expectedStart, $expectedEnd);

@@ -212,8 +212,9 @@ class AdminSubtitleWorkflowController extends Controller
         return SubtitleProcessingMethod::current();
     }
 
-    public function transcribe(Lesson $lesson, AiOperationService $operations, SubtitleGenerationService $generations)
+    public function transcribe(Request $request, Lesson $lesson, AiOperationService $operations, SubtitleGenerationService $generations)
     {
+        $request->validate(['replace_approved' => ['sometimes', 'boolean']]);
         if (config('queue.default') === 'sync') {
             throw ValidationException::withMessages(['transcription' => 'Configure an asynchronous queue before generating a transcript.']);
         }
@@ -242,7 +243,11 @@ class AdminSubtitleWorkflowController extends Controller
         $videoHash = hash_file('sha256', $video);
         if (!is_string($videoHash)) throw ValidationException::withMessages(['transcription' => 'The lesson video could not be fingerprinted.']);
         if ($processingMethod === SubtitleProcessingMethod::OPENAI_WHISPER1) {
-            $generation = $generations->start($lesson, $processingMethod, $videoHash);
+            try {
+                $generation = $generations->start($lesson, $processingMethod, $videoHash, $request->boolean('replace_approved'), true);
+            } catch (RuntimeException $exception) {
+                throw ValidationException::withMessages(['transcription' => $exception->getMessage()]);
+            }
             $idempotencyKey = 'subtitle-gen-'.$generation->uuid.'-prepare';
             $requestFingerprint = hash('sha256', implode('|', [$generation->uuid, $videoHash, $processingMethod]));
             try {
