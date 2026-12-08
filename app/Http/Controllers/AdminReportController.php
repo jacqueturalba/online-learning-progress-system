@@ -32,7 +32,15 @@ class AdminReportController extends Controller
             'per_page' => ['nullable', 'integer', \Illuminate\Validation\Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx,csv'],
             'status' => ['nullable', 'in:all,matched,unmatched'],
+            'pace_group' => ['nullable', 'string', 'max:16'],
+            'search' => ['nullable', 'string', 'max:120'],
+            'columns' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        if (isset($filters['pace_group']) && $filters['pace_group'] !== 'none'
+            && ! DB::table('pace_groups')->where('code', $filters['pace_group'])->exists()) {
+            throw ValidationException::withMessages(['pace_group' => 'Choose a valid pace group or No Pace Group.']);
+        }
 
         $this->constrainBatchDateRange($filters);
         if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) {
@@ -99,9 +107,10 @@ class AdminReportController extends Controller
             default => abort(404),
         };
 
-        if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download($filters['report'].'.csv', $this->columnsFor($filters['report']), $query->get());
+        $exportColumns = $this->exportColumns($filters);
+        if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download($filters['report'].'.csv', $exportColumns, $query->get());
         if (($filters['format'] ?? null) === 'xlsx') {
-            return app(ReportXlsxExporter::class)->download($filters['report'].'.xlsx', $this->reportTitle($filters['report']), $this->columnsFor($filters['report']), $query->get(), $this->reportFilterLabels($filters));
+            return app(ReportXlsxExporter::class)->download($filters['report'].'.xlsx', $this->reportTitle($filters['report']), $exportColumns, $query->get(), $this->reportFilterLabels($filters));
         }
 
         return response()->json([
@@ -133,6 +142,7 @@ class AdminReportController extends Controller
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
         HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyProgressFilters($query, $filters, 'lesson_completion');
 
         return $query->groupBy('l.id', 'l.title', 'l.sort_order', 'l.category_id', 'c.name', 'report_batch_membership.zoom_batch_id', 'report_batch.name', 'current_report_membership.zoom_batch_id', 'current_report_batch.name')
             ->orderBy('c.name')->orderBy('l.sort_order')->orderBy('l.id')
@@ -148,6 +158,7 @@ class AdminReportController extends Controller
     {
         $query = DB::table('student_lesson_progress as p')
             ->join('lessons as l', 'l.id', '=', 'p.lesson_id')
+            ->join('categories as c', 'c.id', '=', 'l.category_id')
             ->join('users as u', 'u.id', '=', 'p.student_id')
             ->leftJoin('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
             ->where('u.is_learner', true)->where('p.is_completed', true)->whereNotNull('p.completed_at');
@@ -155,6 +166,7 @@ class AdminReportController extends Controller
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
         HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyProgressFilters($query, $filters, 'student_completion');
 
         return $query->groupBy('u.id', 'u.name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
             ->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
@@ -189,6 +201,7 @@ class AdminReportController extends Controller
         $this->applyCategory($query, $filters, 'scp.category_id');
         $this->applyDates($query, $filters, 'scp.started_at');
         HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyProgressFilters($query, $filters, 'category_progress');
 
         return $query->orderBy('c.sort_order')->orderBy('c.id')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
             ->select(['scp.id', 'u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'c.name as category_name'])
@@ -212,6 +225,7 @@ class AdminReportController extends Controller
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'r.submitted_at');
         HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyProgressFilters($query, $filters, 'realizations');
 
         return $query->groupBy('c.id', 'c.name', 'l.id', 'l.title', 'u.id', 'u.name', 'u.pseudocode', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
             ->orderBy('c.name')->orderBy('l.title')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
@@ -376,6 +390,61 @@ class AdminReportController extends Controller
         ];
     }
 
+    private function applyProgressFilters(Builder $query, array $filters, string $report): void
+    {
+        if (isset($filters['pace_group'])) {
+            $query->where(function (Builder $pace) use ($filters): void {
+                if ($filters['pace_group'] === 'none') {
+                    $pace->whereNull('u.pace_group')->orWhere('u.pace_group', '');
+                } else {
+                    $pace->where('u.pace_group', $filters['pace_group']);
+                }
+            });
+        }
+
+        $term = trim((string) ($filters['search'] ?? ''));
+        if ($term === '') return;
+        $like = '%'.mb_strtolower($term).'%';
+        $fields = match ($report) {
+            'lesson_completion' => ['c.name', 'l.title', 'report_batch.name', 'current_report_batch.name'],
+            'student_completion' => ['u.name', 'u.email', 'u.serial_no', 'u.pseudocode', 'c.name', 'l.title', 'report_batch.name'],
+            'category_progress' => ['u.name', 'u.email', 'u.serial_no', 'u.pseudocode', 'c.name', 'report_batch.name'],
+            'realizations' => ['u.name', 'u.email', 'u.serial_no', 'u.pseudocode', 'c.name', 'l.title', 'report_batch.name'],
+            default => [],
+        };
+        $query->where(function (Builder $search) use ($fields, $like, $report): void {
+            foreach ($fields as $field) $search->orWhereRaw("LOWER(COALESCE({$field}, '')) LIKE ?", [$like]);
+            if ($report !== 'lesson_completion') {
+                $search->orWhereExists(function (Builder $currentBatch) use ($like): void {
+                    $currentBatch->selectRaw('1')->from('zoom_batch_memberships as search_membership')
+                        ->join('zoom_batches as search_batch', 'search_batch.id', '=', 'search_membership.zoom_batch_id')
+                        ->whereColumn('search_membership.student_id', 'u.id')->where('search_membership.status', 'active')
+                        ->whereRaw("LOWER(COALESCE(search_batch.name, '')) LIKE ?", [$like]);
+                });
+            }
+            if ($report === 'category_progress') {
+                $search->orWhereExists(function (Builder $lessonSearch) use ($like): void {
+                    $lessonSearch->selectRaw('1')->from('student_lesson_progress as search_progress')
+                        ->join('lessons as search_lesson', 'search_lesson.id', '=', 'search_progress.lesson_id')
+                        ->whereColumn('search_progress.student_id', 'u.id')->whereColumn('search_lesson.category_id', 'c.id')
+                        ->whereRaw("LOWER(COALESCE(search_lesson.title, '')) LIKE ?", [$like]);
+                });
+            }
+        });
+    }
+
+    private function exportColumns(array $filters): array
+    {
+        $columns = $this->columnsFor($filters['report']);
+        if (! in_array($filters['report'], ['student_completion', 'category_progress'], true) || ! isset($filters['columns'])) return $columns;
+        $keys = array_values(array_filter(explode(',', $filters['columns']), fn ($key) => $key !== ''));
+        $available = array_column($columns, 'key');
+        if ($keys === [] || count($keys) !== count(array_unique($keys)) || array_diff($keys, $available)) {
+            throw ValidationException::withMessages(['columns' => 'Choose one or more valid report columns.']);
+        }
+        return array_values(array_map(fn ($key) => $columns[array_search($key, $available, true)], $keys));
+    }
+
     private function columnsFor(string $report): array
     {
         $columns = match ($report) {
@@ -384,11 +453,11 @@ class AdminReportController extends Controller
                 ['key' => 'completed_students', 'label' => 'Students completed', 'type' => 'number'], ['key' => 'latest_completion', 'label' => 'Latest completion', 'type' => 'date'],
             ],
             'student_completion' => [
-                ['key' => 'student_name', 'label' => 'Student'], ['key' => 'pseudocode', 'label' => 'Pseudocode'], ['key' => 'pace_group', 'label' => 'Pace group'],
+                ['key' => 'pseudocode', 'label' => 'Pseudocode header'], ['key' => 'student_name', 'label' => 'Student'], ['key' => 'pace_group', 'label' => 'Pace group'],
                 ['key' => 'weekly_target', 'label' => 'Weekly target', 'type' => 'number'], ['key' => 'completed_lessons', 'label' => 'Lessons completed', 'type' => 'number'], ['key' => 'last_completion', 'label' => 'Last completion', 'type' => 'date'],
             ],
             'category_progress' => [
-                ['key' => 'category_name', 'label' => 'Category'], ['key' => 'student_name', 'label' => 'Student'], ['key' => 'pseudocode', 'label' => 'Pseudocode'],
+                ['key' => 'pseudocode', 'label' => 'Pseudocode header'], ['key' => 'student_name', 'label' => 'Student'], ['key' => 'category_name', 'label' => 'Category'],
                 ['key' => 'pace_group', 'label' => 'Pace group'], ['key' => 'weekly_target', 'label' => 'Weekly target', 'type' => 'number'],
                 ['key' => 'completed_lessons', 'label' => 'Completed', 'type' => 'number'], ['key' => 'total_lessons', 'label' => 'Lessons', 'type' => 'number'],
                 ['key' => 'progress_percentage', 'label' => 'Progress percent', 'type' => 'number'], ['key' => 'last_activity', 'label' => 'Last activity', 'type' => 'date'],
@@ -398,7 +467,8 @@ class AdminReportController extends Controller
                 ['key' => 'pseudocode', 'label' => 'Pseudocode'], ['key' => 'realization_count', 'label' => 'Submissions', 'type' => 'number'], ['key' => 'latest_submission', 'label' => 'Latest submission', 'type' => 'date'],
             ],
         };
-        array_splice($columns, 0, 0, [
+        $batchColumnPosition = in_array($report, ['student_completion', 'category_progress'], true) ? 1 : 0;
+        array_splice($columns, $batchColumnPosition, 0, [
             ['key' => 'current_batch_name', 'label' => 'Current batch'], ['key' => 'current_batch_id', 'label' => 'Current batch ID', 'type' => 'number'],
             ['key' => 'activity_batch_name', 'label' => 'Activity batch'], ['key' => 'activity_batch_id', 'label' => 'Activity batch ID', 'type' => 'number'],
         ]);
@@ -431,7 +501,8 @@ class AdminReportController extends Controller
     private function reportFilterLabels(array $filters): array
     {
         return ['Category ID' => $filters['category_id'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All',
-            'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'];
+            'Pace group' => ($filters['pace_group'] ?? null) === 'none' ? 'No Pace Group' : ($filters['pace_group'] ?? 'All'),
+            'Search' => $filters['search'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'];
     }
 
     private function attendanceFilterLabels(array $filters): array

@@ -91,20 +91,24 @@ class AdminZoomBatchController extends Controller
     public function students()
     {
         return response()->json(['students' => User::query()->where('is_learner', true)->where('is_active', true)
+            ->whereDoesntHave('zoomBatchMemberships', fn ($query) => $query->where('status', 'active'))
             ->orderBy('name')->get(['id', 'name', 'email', 'pseudocode'])]);
     }
 
     public function addStudent(Request $request, ZoomBatch $batch)
     {
         $data = $request->validate(['student_id' => ['required', 'integer', Rule::exists('users', 'id')->where('is_learner', true)->where('is_active', true)]]);
-        $activeCount = $batch->memberships()->where('status', 'active')->count();
-        abort_if($activeCount >= $batch->capacity, 422, 'This batch has reached its configured capacity. Increase the capacity before adding another student.');
+        DB::transaction(function () use ($request, $batch, $data): void {
+            $student = User::query()->whereKey($data['student_id'])->lockForUpdate()->firstOrFail();
+            abort_unless($student->is_learner && $student->is_active, 422, 'Only active student accounts can be added to a batch.');
+            $alreadyAssigned = ZoomBatchMembership::query()->where('student_id', $student->id)->where('status', 'active')->exists();
+            abort_if($alreadyAssigned, 409, 'This student already has an active batch assignment. Remove or transfer that assignment before adding another.');
+            $activeCount = $batch->memberships()->where('status', 'active')->count();
+            abort_if($activeCount >= $batch->capacity, 422, 'This batch has reached its configured capacity. Increase the capacity before adding another student.');
 
-        $membership = ZoomBatchMembership::query()->firstOrNew(['zoom_batch_id' => $batch->id, 'student_id' => $data['student_id'], 'status' => 'active']);
-        if (! $membership->exists) {
-            $membership->fill(['joined_at' => now(), 'created_by' => $request->user()->id]);
-            $membership->save();
-        }
+            ZoomBatchMembership::query()->create(['zoom_batch_id' => $batch->id, 'student_id' => $student->id,
+                'status' => 'active', 'joined_at' => now(), 'created_by' => $request->user()->id]);
+        });
         return response()->json(['batch' => $this->details($batch->fresh())], 201);
     }
 
@@ -113,6 +117,9 @@ class AdminZoomBatchController extends Controller
         abort_unless((int) $membership->zoom_batch_id === (int) $batch->id, 404);
         if ($membership->status === 'active') {
             DB::transaction(function () use ($batch, $membership): void {
+                User::query()->whereKey($membership->student_id)->lockForUpdate()->firstOrFail();
+                $membership->refresh();
+                if ($membership->status !== 'active') return;
                 $membership->update(['status' => 'removed', 'ended_at' => now()]);
                 $sessionIds = $batch->zoomSessions()->withTrashed()->pluck('id');
                 StudentZoomAssignment::query()->where('student_id', $membership->student_id)->whereIn('zoom_session_id', $sessionIds)->update(['is_active' => false]);
@@ -127,10 +134,13 @@ class AdminZoomBatchController extends Controller
         $data = $request->validate(['target_batch_id' => ['required', 'integer', Rule::exists('zoom_batches', 'id')]]);
         $target = ZoomBatch::query()->findOrFail($data['target_batch_id']);
         abort_if($target->is($batch), 422, 'Choose a different batch for the transfer.');
-        abort_if($target->memberships()->where('status', 'active')->count() >= $target->capacity, 422, 'The destination batch has reached its configured capacity.');
-        abort_if($target->memberships()->where('student_id', $membership->student_id)->where('status', 'active')->exists(), 422, 'The student is already enrolled in that batch.');
 
         DB::transaction(function () use ($membership, $target, $request): void {
+            User::query()->whereKey($membership->student_id)->lockForUpdate()->firstOrFail();
+            $membership->refresh();
+            abort_unless($membership->status === 'active', 409, 'This batch assignment has already changed. Refresh the roster and try again.');
+            abort_if($target->memberships()->where('status', 'active')->count() >= $target->capacity, 422, 'The destination batch has reached its configured capacity.');
+            abort_if(ZoomBatchMembership::query()->where('student_id', $membership->student_id)->where('status', 'active')->where('id', '!=', $membership->id)->exists(), 409, 'The student already has another active batch assignment.');
             $membership->update(['status' => 'transferred', 'ended_at' => now()]);
             $sessionIds = $membership->zoomBatch->zoomSessions()->withTrashed()->pluck('id');
             StudentZoomAssignment::query()->where('student_id', $membership->student_id)->whereIn('zoom_session_id', $sessionIds)->update(['is_active' => false]);

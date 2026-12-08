@@ -24,7 +24,8 @@ class AdminTransferAnalysisController extends Controller
         $filters = $request->validate([
             'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'lesson_id' => ['nullable', 'integer', 'exists:lessons,id'],
-            'pace_group' => ['nullable', Rule::exists('pace_groups', 'code')],
+            'pace_group' => ['nullable', 'string', 'max:16'],
+            'search' => ['nullable', 'string', 'max:120'],
             'batch_id' => ['nullable', 'string', 'regex:/^(none|[1-9][0-9]*)$/'],
             'date_from' => ['nullable', 'date_format:Y-m-d'],
             'date_to' => ['nullable', 'date_format:Y-m-d'],
@@ -32,6 +33,10 @@ class AdminTransferAnalysisController extends Controller
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
             'format' => ['nullable', 'in:xlsx,csv'],
         ]);
+        if (isset($filters['pace_group']) && $filters['pace_group'] !== 'none'
+            && ! DB::table('pace_groups')->where('code', $filters['pace_group'])->exists()) {
+            throw ValidationException::withMessages(['pace_group' => 'Choose a valid pace group or No Pace Group.']);
+        }
         $this->constrainBatchDateRange($filters);
         $this->validateDateRange($filters);
 
@@ -73,7 +78,7 @@ class AdminTransferAnalysisController extends Controller
         if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('transfer-analysis.csv', $exportColumns, $rowsQuery->get());
         if (($filters['format'] ?? null) === 'xlsx') {
             return app(ReportXlsxExporter::class)->download('transfer-analysis.xlsx', 'Transfer Analysis', $exportColumns,
-$rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
+$rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => ($filters['pace_group'] ?? null) === 'none' ? 'No Pace Group' : ($filters['pace_group'] ?? 'All'), 'Search' => $filters['search'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
         }
         $rows = $rowsQuery->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
@@ -144,7 +149,7 @@ $rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson I
         $query = DB::table('student_category_progress as scp')
             ->join('users as u', 'u.id', '=', 'scp.student_id')
             ->join('categories as c', 'c.id', '=', 'scp.category_id')
-            ->join('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
+            ->leftJoin('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
             ->where('u.is_learner', true)
             ->whereExists(TransferEligibility::eligibleCategoriesFor('u.id')
                 ->whereColumn('eligible_categories.id', 'scp.category_id'))
@@ -159,7 +164,22 @@ $rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson I
                     ->where('lesson_filter.lesson_id', $id)
                     ->where('lesson_filter.is_completed', true));
             })
-            ->when($filters['pace_group'] ?? null, fn (Builder $query, $code) => $query->where('u.pace_group', $code));
+            ->when(isset($filters['pace_group']), function (Builder $query) use ($filters): void {
+                $query->where(function (Builder $pace) use ($filters): void {
+                    if ($filters['pace_group'] === 'none') $pace->whereNull('u.pace_group')->orWhere('u.pace_group', '');
+                    else $pace->where('u.pace_group', $filters['pace_group']);
+                });
+            })
+            ->when(trim((string) ($filters['search'] ?? '')) !== '', function (Builder $query) use ($filters): void {
+                $like = '%'.mb_strtolower(trim($filters['search'])).'%';
+                $query->where(fn (Builder $search) => $search->whereRaw("LOWER(COALESCE(u.name, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(u.email, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(u.serial_no, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(u.pseudocode, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(c.name, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(report_batch.name, '')) LIKE ?", [$like])
+                    ->orWhereRaw("LOWER(COALESCE(to_category.name, '')) LIKE ?", [$like]));
+            });
 
         CurrentBatchScope::join($query, 'scp.student_id');
         CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
