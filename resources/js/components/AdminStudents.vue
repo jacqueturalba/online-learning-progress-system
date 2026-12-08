@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { Check, ChevronLeft, ChevronRight, Clock3, ExternalLink, Eye, Search, UserRound, X } from '@lucide/vue';
+import ReportSearchSelect from './ReportSearchSelect.vue';
 
 type PaceOption = { value: string; label: string; weekly_target: number; minimum_completed_lessons: number | null; measurement_period: 'weekly' | 'monthly' };
-type Referrer = { id: number; name: string; role: 'admin'|'member'; serial_no: string };
+type Referrer = { id: number; name: string; email: string; role: 'admin'|'member'|'super_admin'; serial_no: string|null };
+type ReferralCampaign = { id: number; name: string; category: string; source: string; is_active: boolean; owner_name?: string|null; owner_email?: string|null };
 type StudentRow = {
-  id: number; name: string; email: string; pseudocode: string; referrer: Referrer|null; pace_group: string | null; weekly_target: number; pace_completed_count: number; measurement_period: 'weekly'|'monthly'; is_active: boolean; registered_at: string;
+  id: number; name: string; email: string; pseudocode: string; referrer: Referrer|null; referral_campaign: ReferralCampaign|null; pace_group: string | null; weekly_target: number; pace_completed_count: number; measurement_period: 'weekly'|'monthly'; is_active: boolean; registered_at: string;
   current_category: { id: number; name: string; is_active: boolean; is_archived: boolean } | null;
   progress: { completed_lessons: number; total_lessons: number; percentage: number }; enrollment_status?: string; enrollment_submitted_at?: string|null;
 };
 type StudentPage = { data: StudentRow[]; current_page: number; last_page: number; total: number; from:number|null; to:number|null; per_page:number };
 type StudentDetails = {
-  id: number; real_name: string; email: string; pseudocode: string; referrer: Referrer|null; pace_group: string | null; weekly_target: number; pace_completed_count: number; measurement_period: 'weekly'|'monthly'; is_active: boolean; registered_at: string; who_invited?: string|null;
+  id: number; real_name: string; email: string; pseudocode: string; referrer: Referrer|null; referral_campaign: ReferralCampaign|null; pace_group: string | null; weekly_target: number; pace_completed_count: number; measurement_period: 'weekly'|'monthly'; is_active: boolean; registered_at: string; who_invited?: string|null;
   personal_information: { real_name: string; email: string; country?:string|null; address?:string|null; phone_country_code?:string|null; phone_number?:string|null; who_invited?:string|null };
   current_category: HistoryCategory | null;
   zoom_batch: { batch_id: number; batch_name: string; topic: string | null; scheduled_at: string | null; recurrence: Record<string, unknown> | null; registration_status: string; join_url: string | null; registration_error: string | null } | null;
@@ -25,7 +27,7 @@ type CategoryOption = { id: number; name: string; is_active: boolean; deleted_at
 
 const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content || '';
 const students = ref<StudentPage | null>(null), categories = ref<CategoryOption[]>([]), paceGroups = ref<PaceOption[]>([]);
-const referrers=ref<Referrer[]>([]), perPage=ref(25), chosenReferrer=ref(''), selectedReferrerId=ref(''), referralSaving=ref(false), referralNotice=ref('');
+const referrers=ref<Referrer[]>([]), referralCampaigns=ref<ReferralCampaign[]>([]), perPage=ref(25), chosenReferrer=ref(''), selectedReferrerId=ref(''), selectedCampaignId=ref(''), referralSaving=ref(false), referralNotice=ref('');
 const search = ref(''), categoryId = ref(''), paceGroup = ref('');
 const loading = ref(false), error = ref(''), detailLoading = ref(false), detailError = ref(''), selectedStudent = ref<StudentDetails | null>(null);
 const updatingPassword = ref(false), resettingPassword = ref(false), passwordNotice = ref('');
@@ -34,6 +36,7 @@ const targetDrafts = ref<Record<string, number | null>>({}), measurementPeriod =
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
 const currentStudents = computed(() => students.value?.data ?? []);
+const campaignOptions = computed(() => referralCampaigns.value.map(campaign => ({ value: String(campaign.id), label: `${campaign.name} · ${campaign.owner_name || 'Unknown owner'} (${campaign.owner_email || 'No email'}) · ${campaign.category}/${campaign.source}${campaign.is_active ? '' : ' · Inactive'}` })));
 const selectedIds=ref<number[]>([]), enrollmentSetting=ref({enabled:false,category_id:null as number|null,lesson_number:0}), studentRequirement=ref({enabled:false,category_id:null as number|null,lesson_number:0}), settingNotice=ref(''), settingError=ref(''), reviewForms=ref<any[]>([]), reviewStudentId=ref<number|null>(null), selectedRevision=ref<number|null>(null), revisionReason=ref('');
 const allSelected=computed(()=>currentStudents.value.length>0&&currentStudents.value.every(s=>selectedIds.value.includes(s.id)));
 const paceLabel = (value: string | null) => value ? paceGroups.value.find(option => option.value === value)?.label ?? `Group ${value}` : 'Not Yet Grouped';
@@ -55,6 +58,7 @@ async function loadStudents(page = 1) {
     categories.value = body.categories;
     paceGroups.value = body.pace_groups;
     referrers.value = body.referrers || [];
+    referralCampaigns.value = body.campaigns || [];
     targetDrafts.value = Object.fromEntries(paceGroups.value.map(group => [group.value, group.minimum_completed_lessons]));
     measurementPeriod.value = paceGroups.value[0]?.measurement_period ?? 'weekly';
     selectedIds.value=[];
@@ -99,6 +103,7 @@ async function viewStudent(id: number) {
     if (!response.ok) throw new Error(body.message || 'Student details could not be loaded.');
     selectedStudent.value = body.student;
     selectedReferrerId.value = body.student.referrer ? String(body.student.referrer.id) : '';
+    selectedCampaignId.value = body.student.referral_campaign ? String(body.student.referral_campaign.id) : '';
     profileDraft.value = {real_name:body.student.real_name,email:body.student.email,country:body.student.country||'',address:body.student.address||'',phone_country_code:body.student.phone_country_code||'',phone_number:body.student.phone_number||'',who_invited:body.student.who_invited||''};
     paceGroups.value = body.pace_groups;
   } catch (caught) {
@@ -106,6 +111,20 @@ async function viewStudent(id: number) {
   } finally {
     detailLoading.value = false;
   }
+}
+async function assignStudentCampaign() {
+  if (!selectedStudent.value || referralSaving.value) return;
+  const target = referralCampaigns.value.find(item => String(item.id) === selectedCampaignId.value) || null;
+  if (!window.confirm(`Assign ${target ? `promotional link “${target.name}”` : 'no promotional link'} to ${selectedStudent.value.real_name}? This does not change the guide or registration attribution history.`)) return;
+  referralSaving.value = true; detailError.value = '';
+  try {
+    const response = await fetch(`/api/admin/students/${selectedStudent.value.id}/referral-campaign`, { method: 'PUT', credentials: 'same-origin', headers: csrfHeaders(), body: JSON.stringify({ campaign_id: selectedCampaignId.value ? Number(selectedCampaignId.value) : null }) });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.message || Object.values(body.errors || {}).flat()[0] as string || 'Promotional link could not be assigned.');
+    selectedStudent.value = { ...selectedStudent.value, referral_campaign: body.student.referral_campaign };
+    referralNotice.value = body.message; await loadStudents(students.value?.current_page || 1);
+  } catch (caught) { detailError.value = (caught as Error).message; }
+  finally { referralSaving.value = false; }
 }
 async function assignOneReferrer() {
   if (!selectedStudent.value) return;
@@ -205,7 +224,7 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
       <p v-if="error" class="student-error" role="alert">{{ error }}</p>
       <div class="student-table-wrap">
         <table class="student-table">
-          <thead><tr><th scope="col">Select</th><th scope="col">Student</th><th scope="col">Pseudocode</th><th scope="col">Current category</th><th scope="col">Progress</th><th scope="col">Pace group</th><th scope="col">Guide / Referrer</th><th scope="col">Registered</th><th scope="col">Enrollment form</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
+          <thead><tr><th scope="col">Select</th><th scope="col">Student</th><th scope="col">Pseudocode</th><th scope="col">Current category</th><th scope="col">Progress</th><th scope="col">Pace group</th><th scope="col">Guide / Referral source</th><th scope="col">Registered</th><th scope="col">Enrollment form</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
           <tbody>
             <tr v-if="loading"><td colspan="11" class="student-table-message">Loading students…</td></tr>
             <tr v-else-if="!currentStudents.length"><td colspan="11" class="student-table-message">No students match these filters.</td></tr>
@@ -216,7 +235,7 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
               <td>{{ student.current_category?.name ?? 'Not started' }}<small v-if="student.current_category?.is_archived">Archived category</small><small v-else-if="student.current_category && !student.current_category.is_active">Unavailable category</small></td>
               <td><span>{{ student.progress.completed_lessons }} / {{ student.progress.total_lessons }} lessons</span><div class="student-progress-track"><span :style="{ width: `${student.progress.percentage}%` }"></span></div></td>
               <td>{{ paceLabel(student.pace_group) }}<small>{{ student.pace_completed_count }} completed {{ periodLabel(student.measurement_period) }}</small></td>
-              <td>{{ student.referrer?.name || 'Unassigned' }}<small v-if="student.referrer">{{ student.referrer.role }} · {{ student.referrer.serial_no }}</small></td>
+              <td>{{ student.referrer?.name || 'No guide assigned' }}<small v-if="student.referrer">Guide · {{ student.referrer.role }} · {{ student.referrer.email }}</small><small v-if="student.referral_campaign">Promotional link · {{ student.referral_campaign.name }}</small></td>
               <td>{{ formatDate(student.registered_at) }}</td>
               <td><button class="student-view-button" @click="viewEnrollment(student.id)">{{ (student.enrollment_status||'not_started').replace('_',' ') }}</button><small>{{ formatDate(student.enrollment_submitted_at||null) }}</small></td>
               <td><span class="student-status" :class="student.is_active ? 'active' : 'inactive'">{{ student.is_active ? 'Active' : 'Inactive' }}</span></td>
@@ -236,7 +255,8 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
       <p v-if="detailError" class="student-error" role="alert">{{ detailError }}</p>
       <template v-if="selectedStudent">
         <div class="student-profile-actions"><button class="secondary-button" @click="editingProfile=!editingProfile">{{editingProfile?"Cancel edit":"Edit student information"}}</button><button class="secondary-button" @click="setArchived(!selectedStudent.is_active)">{{selectedStudent.is_active?"Archive account":"Restore account"}}</button><button class="category-action remove" @click="deleteStudent">Delete account</button></div><form v-if="editingProfile" class="student-profile-edit" @submit.prevent="saveProfile"><label>Name<input v-model="profileDraft.real_name" maxlength="120" required></label><label>Email<input v-model="profileDraft.email" type="email" maxlength="255" required></label><label>Country<input v-model="profileDraft.country" maxlength="100"></label><label>Address<input v-model="profileDraft.address" maxlength="500"></label><label>Phone country code<input v-model="profileDraft.phone_country_code"></label><label>Phone number<input v-model="profileDraft.phone_number"></label><label>Who invited you?<input v-model="profileDraft.who_invited" maxlength="191"></label><button class="primary" :disabled="savingProfile">{{savingProfile?"Saving…":"Save student information"}}</button></form><div class="student-detail-grid">
-          <article class="student-info-card"><h3><UserRound :size="17" /> Personal information</h3><dl><div><dt>Real name</dt><dd>{{ selectedStudent.personal_information.real_name }}</dd></div><div><dt>Email</dt><dd>{{ selectedStudent.personal_information.email }}</dd></div><div><dt>Country</dt><dd>{{ selectedStudent.personal_information.country || '—' }}</dd></div><div><dt>Complete address</dt><dd>{{ selectedStudent.personal_information.address || '—' }}</dd></div><div><dt>Phone</dt><dd>{{ selectedStudent.personal_information.phone_country_code || '' }} {{ selectedStudent.personal_information.phone_number || '—' }}</dd></div><div><dt>Pseudocode</dt><dd><span class="student-pseudocode">{{ selectedStudent.pseudocode }}</span><small>Permanent identifier · student editing is not available</small></dd></div><div><dt>Registration date</dt><dd>{{ formatDate(selectedStudent.registered_at) }}</dd><dt>Who invited you?</dt><dd>{{ selectedStudent.who_invited || "—" }}</dd></div><div><dt>Guide / Referrer</dt><dd><select v-model="selectedReferrerId" aria-label="Student referrer"><option value="">Unassigned</option><option v-for="referrer in referrers" :key="referrer.id" :value="String(referrer.id)">{{ referrer.name }} · {{ referrer.role }}</option></select><button class="secondary-button" :disabled="referralSaving" @click="assignOneReferrer">{{ referralSaving ? 'Updating…' : 'Update referrer' }}</button></dd></div><div><dt>Account status</dt><dd><span class="student-status" :class="selectedStudent.is_active ? 'active' : 'inactive'">{{ selectedStudent.is_active ? 'Active' : 'Inactive' }}</span></dd></div></dl></article>
+          <article class="student-info-card"><h3><UserRound :size="17" /> Personal information</h3><dl><div><dt>Real name</dt><dd>{{ selectedStudent.personal_information.real_name }}</dd></div><div><dt>Email</dt><dd>{{ selectedStudent.personal_information.email }}</dd></div><div><dt>Country</dt><dd>{{ selectedStudent.personal_information.country || '—' }}</dd></div><div><dt>Complete address</dt><dd>{{ selectedStudent.personal_information.address || '—' }}</dd></div><div><dt>Phone</dt><dd>{{ selectedStudent.personal_information.phone_country_code || '' }} {{ selectedStudent.personal_information.phone_number || '—' }}</dd></div><div><dt>Pseudocode</dt><dd><span class="student-pseudocode">{{ selectedStudent.pseudocode }}</span><small>Permanent identifier · student editing is not available</small></dd></div><div><dt>Registration date</dt><dd>{{ formatDate(selectedStudent.registered_at) }}</dd><dt>Who invited you?</dt><dd>{{ selectedStudent.who_invited || "—" }}</dd></div><div><dt>Account status</dt><dd><span class="student-status" :class="selectedStudent.is_active ? 'active' : 'inactive'">{{ selectedStudent.is_active ? 'Active' : 'Inactive' }}</span></dd></div></dl></article>
+          <article class="student-info-card"><h3>Referral assignments</h3><div class="referral-assignment-grid"><label><strong>Assign Guide</strong><small>Choose an active Member, Admin, or Super Admin account.</small><ReportSearchSelect v-model="selectedReferrerId" :options="referrers.map(item => ({value:String(item.id),label:`${item.name} · ${item.email} · ${item.role}`}))" placeholder="Search guide accounts"/><button class="secondary-button" :disabled="referralSaving" @click="assignOneReferrer">{{ referralSaving ? 'Updating…' : 'Save guide' }}</button></label><label><strong>Assign Promotional Link</strong><small>This current source is separate from the guide and registration history.</small><ReportSearchSelect v-model="selectedCampaignId" :options="campaignOptions" placeholder="Search promotional links"/><button class="secondary-button" :disabled="referralSaving" @click="assignStudentCampaign">{{ referralSaving ? 'Updating…' : 'Save promotional link' }}</button></label></div><p v-if="selectedStudent.referrer" class="muted">Current guide: {{ selectedStudent.referrer.name }} · {{ selectedStudent.referrer.email }}</p><p v-else class="muted">No guide is assigned.</p><p v-if="selectedStudent.referral_campaign" class="muted">Current promotional link: {{ selectedStudent.referral_campaign.name }} · {{ selectedStudent.referral_campaign.owner_email || selectedStudent.referral_campaign.owner_name || 'Owner unavailable' }}{{ selectedStudent.referral_campaign.is_active ? '' : ' · Inactive' }}</p><p v-else class="muted">No promotional link is assigned.</p></article>
           <article class="student-info-card"><h3><Clock3 :size="17" /> Learning assignment</h3><dl><div><dt>Current category</dt><dd>{{ selectedStudent.current_category?.name ?? 'Not started' }}<small v-if="selectedStudent.current_category">{{ selectedStudent.current_category.completed_lessons }} of {{ selectedStudent.current_category.total_lessons }} lessons · {{ selectedStudent.current_category.progress_percentage }}%</small></dd></div><div><dt>Automatic pace group</dt><dd><strong>{{ paceLabel(selectedStudent.pace_group) }}</strong><small>{{ selectedStudent.pace_completed_count }} completed {{ periodLabel(selectedStudent.measurement_period) }}</small></dd></div></dl></article>
         </div>
         <section class="student-info-card student-password-section" aria-labelledby="student-password-title">

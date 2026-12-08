@@ -154,3 +154,26 @@ it('attributes activity to the latest active membership and does not duplicate r
         'report' => 'student_completion', 'batch_id' => $newBatch->id,
     ]))->assertOk()->assertJsonPath('rows.total', 0);
 });
+
+it('aggregates category lesson completion by activity and current batch without strict SQL grouping errors', function () {
+    $admin = currentBatchReportUser('admin', 'grouped-completion-admin@example.test');
+    $first = currentBatchReportUser('student', 'grouped-completion-first@example.test');
+    $second = currentBatchReportUser('student', 'grouped-completion-second@example.test');
+    $firstBatch = ZoomBatch::create(['name' => 'First current assignment', 'status' => 'active']);
+    $secondBatch = ZoomBatch::create(['name' => 'Second current assignment', 'status' => 'active']);
+    currentBatchReportMembership($firstBatch, $first);
+    currentBatchReportMembership($secondBatch, $second);
+    $category = Category::create(['name' => 'Grouped completion category', 'sort_order' => 1, 'is_active' => true]);
+    $lesson = Lesson::create(['category_id' => $category->id, 'title' => 'Grouped completed lesson', 'sort_order' => 1, 'is_published' => true]);
+    foreach ([$first, $second] as $student) {
+        StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => now()]);
+    }
+
+    $response = $this->actingAs($admin)->getJson('/api/admin/reports?report=lesson_completion&page=1&per_page=25')->assertOk();
+    expect($response->json('rows.total'))->toBe(2)
+        ->and(collect($response->json('rows.data'))->pluck('activity_batch_name')->all())->toContain($firstBatch->name, $secondBatch->name)
+        ->and(collect($response->json('rows.data'))->pluck('current_batch_name')->all())->toContain($firstBatch->name, $secondBatch->name);
+
+    $empty = $this->getJson('/api/admin/reports?report=lesson_completion&category_id='.$category->id.'&date_from=2020-01-01&date_to=2020-01-02')->assertOk();
+    expect($empty->json('rows.total'))->toBe(0);
+});

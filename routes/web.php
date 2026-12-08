@@ -8,17 +8,20 @@ use Illuminate\Support\Facades\Route;
 Route::redirect('/', '/login');
 Route::get('/login', fn () => view('app'))->name('login');
 Route::get('/register', function (Illuminate\Http\Request $request) {
-    $request->session()->forget('registration_referrer_id');
-    $code = $request->query('ref');
-    if (is_string($code) && $code !== '') {
-        $referrer = App\Models\User::query()->whereIn('role', ['admin', 'member'])->where('referral_code', $code)->first();
-        if ($referrer) $request->session()->put('registration_referrer_id', $referrer->id);
-        else $request->session()->forget('registration_referrer_id');
+    if ($request->exists('ref')) {
+        $request->session()->forget(['registration_referrer_id', 'registration_referral_code']);
+        $code = $request->query('ref');
+        if (is_string($code) && $code !== '') {
+            $referrer = App\Models\User::query()->whereIn('role', ['student', 'member', 'admin', 'super_admin'])->where('referral_code', $code)->first();
+            if ($referrer) $request->session()->put(['registration_referrer_id' => $referrer->id, 'registration_referral_code' => $referrer->referral_code]);
+        }
     }
-    $campaignCode = $request->query('campaign');
-    if (is_string($campaignCode) && $campaignCode !== '' && ! $request->session()->has('registration_campaign_id')) {
-        $campaign = App\Models\PromotionalCampaign::query()->where('referral_code', $campaignCode)->where('is_active', true)->first();
-        if ($campaign) $request->session()->put('registration_campaign_id', $campaign->id);
+    if ($request->exists('campaign')) {
+        $campaignCode = $request->query('campaign');
+        if (! $request->session()->has('registration_campaign_id') && is_string($campaignCode) && $campaignCode !== '') {
+            $campaign = App\Models\PromotionalCampaign::query()->where('referral_code', $campaignCode)->where('is_active', true)->first();
+            if ($campaign) $request->session()->put('registration_campaign_id', $campaign->id);
+        }
     }
     return view('app');
 })->name('register');
@@ -29,6 +32,7 @@ Route::post('/register', [AuthController::class, 'register'])->middleware('throt
 Route::post('/login', [AuthController::class, 'login'])->middleware(['guest', 'throttle:5,1']);
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth');
 Route::get('/api/me', [AuthController::class, 'me'])->middleware('auth');
+Route::get('/api/referrals/mine', [App\Http\Controllers\AdminReferralController::class, 'mine'])->middleware('auth');
 Route::put('/api/profile/first-password', [AuthController::class, 'updateRequiredPassword'])->middleware(['auth', 'throttle:5,1']);
 Route::get('/api/branding', [App\Http\Controllers\BrandingController::class, 'show']);
 Route::put('/api/profile/password', [AuthController::class, 'updatePassword'])->middleware(['auth', 'role:student', 'throttle:5,1']);
@@ -107,7 +111,9 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::get('/dashboard', App\Http\Controllers\AdminDashboardController::class);
     Route::get('/students', [App\Http\Controllers\AdminStudentController::class, 'index']);
     Route::get('/referrers', [App\Http\Controllers\AdminReferralController::class, 'referrers']);
+    Route::get('/referral-campaigns', [App\Http\Controllers\AdminReferralController::class, 'campaignsForAssignment']);
     Route::put('/students/{student}/referrer', [App\Http\Controllers\AdminReferralController::class, 'assign'])->whereNumber('student');
+    Route::put('/students/{student}/referral-campaign', [App\Http\Controllers\AdminReferralController::class, 'assignCampaign'])->whereNumber('student');
     Route::put('/students/referrers/bulk', [App\Http\Controllers\AdminReferralController::class, 'bulkAssign']);
     Route::get('/accounts', [App\Http\Controllers\AdminReferralController::class, 'accounts']);
     Route::patch('/accounts/{account}/promotion-access', [App\Http\Controllers\AdminReferralController::class, 'setPromotionAccess'])->whereNumber('account');
@@ -116,7 +122,9 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::get('/referral-report', [App\Http\Controllers\AdminReferralController::class, 'report']);
     Route::get('/users/bulk/template', [App\Http\Controllers\AdminBulkUserController::class, 'template']);
     Route::post('/users/bulk/preview', [App\Http\Controllers\AdminBulkUserController::class, 'preview']);
+    Route::post('/users/bulk/resolve', [App\Http\Controllers\AdminBulkUserController::class, 'resolve']);
     Route::post('/users/bulk/confirm', [App\Http\Controllers\AdminBulkUserController::class, 'confirm']);
+    Route::get('/users/bulk/results/{token}', [App\Http\Controllers\AdminBulkUserController::class, 'downloadResults'])->whereUuid('token');
     Route::get('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'show']);
     Route::put('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'update']);
     Route::patch('/students/{student}/archive', [App\Http\Controllers\AdminStudentController::class, 'archive']);

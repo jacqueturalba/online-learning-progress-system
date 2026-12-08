@@ -8,6 +8,7 @@ use App\Models\PaceGroup;
 use App\Models\StudentCategoryProgress;
 use App\Models\StudentLessonProgress;
 use App\Models\User;
+use App\Models\PromotionalCampaign;
 use App\Models\StudentZoomAssignment;
 use App\Models\ZoomBatchMembership;
 use App\Services\StudentPaceGroupAssigner;
@@ -30,7 +31,7 @@ class AdminStudentController extends Controller
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
 
-        $query = User::query()->where('is_learner', true)->with(['paceGroup', 'referredByMember:id,name,role,serial_no'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
+        $query = User::query()->where('is_learner', true)->with(['paceGroup', 'referredByMember:id,name,email,role,serial_no', 'referralCampaign'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
             ->with(['categoryProgress' => fn ($progress) => $progress->with('category')->orderByDesc('updated_at')->orderByDesc('id')]);
 
         if ($search = trim($filters['search'] ?? '')) {
@@ -77,7 +78,8 @@ class AdminStudentController extends Controller
                 'name' => $student->name,
                 'email' => $student->email,
                 'who_invited' => $student->who_invited,
-                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role] : null,
+                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'email' => $student->referredByMember->email, 'role' => $student->referredByMember->role] : null,
+                'referral_campaign' => $this->referralCampaignData($student->referralCampaign),
                 'pseudocode' => $student->pseudocode,
                 'pace_group' => $student->pace_group,
                 'weekly_target' => $student->paceGroup?->weekly_target ?? 0,
@@ -96,7 +98,8 @@ class AdminStudentController extends Controller
             'students' => $students,
             'categories' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'is_active', 'deleted_at']),
             'pace_groups' => app(AdminPaceGroupController::class)->options(),
-            'referrers' => User::query()->whereIn('role', ['admin', 'member'])->where('is_active', true)->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no']),
+            'referrers' => User::query()->whereIn('role', ['member', 'admin', 'super_admin'])->where('is_active', true)->orderBy('role')->orderBy('name')->get(['id', 'name', 'email', 'role', 'serial_no']),
+            'campaigns' => $this->campaignOptions(),
         ]);
     }
 
@@ -167,7 +170,8 @@ class AdminStudentController extends Controller
                 'real_name' => $student->name,
                 'email' => $student->email,
                 'who_invited' => $student->who_invited,
-                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role, 'serial_no' => $student->referredByMember->serial_no] : null,
+                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'email' => $student->referredByMember->email, 'role' => $student->referredByMember->role, 'serial_no' => $student->referredByMember->serial_no] : null,
+                'referral_campaign' => $this->referralCampaignData($student->referralCampaign),
                 'country' => $student->country, 'address' => $student->address, 'phone_country_code' => $student->phone_country_code, 'phone_number' => $student->phone_number,
                 'personal_information' => ['real_name' => $student->name, 'email' => $student->email, 'country'=>$student->country, 'address'=>$student->address, 'phone_country_code'=>$student->phone_country_code, 'phone_number'=>$student->phone_number],
                 'pseudocode' => $student->pseudocode,
@@ -182,8 +186,21 @@ class AdminStudentController extends Controller
                 'learning_history' => $history,
             ],
             'pace_groups' => app(AdminPaceGroupController::class)->options(),
-            'referrers' => User::query()->whereIn('role', ['admin', 'member'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no']),
+            'referrers' => User::query()->whereIn('role', ['member', 'admin', 'super_admin'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'email', 'role', 'serial_no']),
+            'campaigns' => $this->campaignOptions(),
         ]);
+    }
+
+    private function campaignOptions()
+    {
+        return PromotionalCampaign::query()->with('owner:id,name,email')->orderBy('name')->limit(500)->get()
+            ->map(fn (PromotionalCampaign $campaign) => $this->referralCampaignData($campaign))->values();
+    }
+
+    private function referralCampaignData(?PromotionalCampaign $campaign): ?array
+    {
+        return $campaign ? ['id' => $campaign->id, 'name' => $campaign->name, 'category' => $campaign->category, 'source' => $campaign->source,
+            'is_active' => (bool) $campaign->is_active, 'owner_name' => $campaign->owner?->name, 'owner_email' => $campaign->owner?->email] : null;
     }
 
     public function update(Request $request, User $student)

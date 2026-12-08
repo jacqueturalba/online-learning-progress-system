@@ -1,6 +1,9 @@
 <?php
 
 use App\Models\User;
+use App\Models\PersonalReferralAttribution;
+use App\Models\PromotionalAttribution;
+use App\Models\PromotionalCampaign;
 use App\Models\Category;
 use App\Models\Lesson;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -33,6 +36,37 @@ it('attributes registration from Admin and Member invitation links and signs in 
         $this->assertAuthenticatedAs($student);
         $this->postJson('/logout')->assertOk();
     }
+});
+
+it('attributes student link registrations and scopes referral records to the authenticated owner', function () {
+    $referrer = referralFlowUser('student', 'student-referrer@example.test');
+    $other = referralFlowUser('student', 'other-student-referrer@example.test');
+    $this->get('/register?ref='.rawurlencode($referrer->referral_code))->assertOk();
+    $this->postJson('/register', referralFlowPayload('student-referred-account@example.test'))->assertCreated();
+    $invitee = User::query()->where('email', 'student-referred-account@example.test')->firstOrFail();
+    expect($invitee->referred_by_member_id)->toBe($referrer->id)
+        ->and(PersonalReferralAttribution::query()->where('student_id', $invitee->id)->value('referrer_user_id'))->toBe($referrer->id);
+
+    $this->actingAs($referrer)->getJson('/api/referrals/mine')->assertOk()
+        ->assertJsonPath('referral_url', url('/register?ref='.rawurlencode($referrer->referral_code)))
+        ->assertJsonFragment(['name' => $invitee->name])->assertJsonMissing(['name' => $other->name]);
+    $this->actingAs($other)->getJson('/api/referrals/mine')->assertOk()->assertJsonMissing(['name' => $invitee->name]);
+    $this->actingAs($invitee)->getJson('/api/admin/dashboard')->assertForbidden();
+    $this->getJson('/api/member/dashboard')->assertForbidden();
+});
+
+it('keeps personal referrals and campaign attribution independent in one registration session', function () {
+    $studentReferrer = referralFlowUser('student', 'dual-attribution-referrer@example.test');
+    $campaignOwner = referralFlowUser('student', 'dual-attribution-owner@example.test');
+    $campaign = PromotionalCampaign::query()->create(['owner_user_id' => $campaignOwner->id, 'name' => 'Independent source', 'category' => 'other', 'source' => 'website', 'referral_code' => 'DUALATTRIBUTION123']);
+    $this->get('/register?ref='.rawurlencode($studentReferrer->referral_code))->assertOk();
+    $this->get('/register?campaign='.rawurlencode($campaign->referral_code))->assertOk();
+    $this->postJson('/register', referralFlowPayload('dual-attribution-student@example.test'))->assertCreated();
+    $student = User::query()->where('email', 'dual-attribution-student@example.test')->firstOrFail();
+
+    expect($student->referred_by_member_id)->toBe($studentReferrer->id)
+        ->and(PersonalReferralAttribution::query()->where('student_id', $student->id)->value('referrer_user_id'))->toBe($studentReferrer->id)
+        ->and(PromotionalAttribution::query()->where('student_id', $student->id)->value('campaign_id'))->toBe($campaign->id);
 });
 
 it('recovers a repeated registration retry from the existing session without creating another account', function () {
@@ -88,6 +122,10 @@ it('returns only the authenticated Admin or Member invitation link to each dashb
     $this->actingAs($admin)->getJson('/api/admin/dashboard')->assertOk()
         ->assertJsonPath('referral.referral_url', url('/register?ref='.rawurlencode($admin->referral_code)))
         ->assertJsonMissing(['referral_url' => url('/register?ref='.rawurlencode($otherAdmin->referral_code))]);
+
+    $superAdmin = referralFlowUser('super_admin', 'dashboard-super-admin@example.test');
+    $this->actingAs($superAdmin)->getJson('/api/admin/dashboard')->assertOk()
+        ->assertJsonPath('referral.referral_url', url('/register?ref='.rawurlencode($superAdmin->referral_code)));
 
     $this->actingAs($member)->getJson('/api/member/dashboard')->assertOk()
         ->assertJsonPath('member.referral_url', url('/register?ref='.rawurlencode($member->referral_code)));

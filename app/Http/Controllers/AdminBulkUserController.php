@@ -54,7 +54,6 @@ class AdminBulkUserController extends Controller
 
         $sourceRows = $extension === 'csv' ? $this->readCsv($file->getRealPath()) : $this->readXlsx($file->getRealPath());
         [$headers, $dataRows] = $this->locateTable($sourceRows);
-        $errors = [];
         $records = [];
         $seenEmails = [];
         $seenSerials = [];
@@ -78,14 +77,12 @@ class AdminBulkUserController extends Controller
             if (! filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 255) $rowErrors[] = 'Enter a valid email address (up to 255 characters).';
             if (! in_array($role, ['student', 'member', 'admin', 'super_admin'], true)) $rowErrors[] = 'Role must be Student, Member, Admin, or Super Admin.';
             if (in_array($role, ['admin', 'super_admin'], true) && $actor->role !== 'super_admin') $rowErrors[] = 'Only a Super Admin can import Admin or Super Admin accounts.';
-            if (isset($seenEmails[$email])) $rowErrors[] = 'Email is duplicated within this file.';
-            if ($email !== '' && User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) $rowErrors[] = 'Email already belongs to an account.';
-            $seenEmails[$email] = true;
+            if ($email !== '' && isset($seenEmails[$email])) $rowErrors[] = 'Email is duplicated within this file (row '.$seenEmails[$email].'). Correct the file or skip this row.';
+            if ($email !== '') $seenEmails[$email] = (int) $source['row'];
             if (in_array($role, ['admin', 'member'], true)) {
                 if ($serial !== '' && ! preg_match('/^[A-Z0-9][A-Z0-9-]{2,31}$/', $serial)) $rowErrors[] = 'Serial number may contain only letters, numbers, and hyphens (3–32 characters).';
-                if ($serial !== '' && isset($seenSerials[$serial])) $rowErrors[] = 'Serial number is duplicated within this file.';
-                if ($serial !== '' && User::query()->where('serial_no', $serial)->exists()) $rowErrors[] = 'Serial number already belongs to an account.';
-                if ($serial !== '') $seenSerials[$serial] = true;
+                if ($serial !== '' && isset($seenSerials[$serial])) $rowErrors[] = 'Serial number is duplicated within this file (row '.$seenSerials[$serial].'). Correct the file or skip this row.';
+                if ($serial !== '') $seenSerials[$serial] = (int) $source['row'];
             } elseif ($serial !== '') {
                 $rowErrors[] = 'Student and Super Admin accounts must leave serial_no blank.';
             }
@@ -96,34 +93,55 @@ class AdminBulkUserController extends Controller
                 if (! $referrer) $rowErrors[] = 'Referring Admin or Member serial number does not match an eligible account.';
             }
             foreach (array_values(array_filter($record, fn ($value) => $value !== '')) as $value) {
-                if (preg_match('/^[=+@]/', ltrim($value))) $rowErrors[] = 'Formula-like values are not accepted.';
+                if (preg_match('/^[\s]*[=+\-@]/u', $value)) $rowErrors[] = 'Formula-like values are not accepted.';
             }
 
             $row = (int) $source['row'];
-            if ($rowErrors) {
-                $errors[] = ['row' => $row, 'email' => $email ?: null, 'messages' => array_values(array_unique($rowErrors))];
-            } else {
-                $records[] = ['row' => $row, 'name' => $name, 'email' => $email, 'role' => $role,
-                    'serial_no' => $serial !== '' ? $serial : null,
-                    'referred_by_member_id' => $referrer?->id,
-                ];
-            }
+            $emailAccount = $email !== '' ? User::query()->whereRaw('LOWER(email) = ?', [$email])->first(['id', 'name', 'email', 'role', 'serial_no']) : null;
+            $serialAccount = $serial !== '' && in_array($role, ['admin', 'member'], true)
+                ? User::query()->where('serial_no', $serial)->first(['id', 'name', 'email', 'role', 'serial_no']) : null;
+            $duplicateInFile = collect($rowErrors)->contains(fn ($message) => str_contains($message, 'duplicated within this file'));
+            $ambiguous = $emailAccount && $serialAccount && $emailAccount->id !== $serialAccount->id;
+            $matched = $emailAccount ?: $serialAccount;
+            if ($ambiguous) $rowErrors[] = 'Email matches '.$emailAccount->name.' ('.$emailAccount->email.') while serial number matches '.$serialAccount->name.' ('.$serialAccount->email.'). This conflict cannot be updated safely; correct the file or skip the row.';
+            $status = $rowErrors ? 'invalid' : ($matched ? 'attention' : 'ready');
+            if ($ambiguous && ! $duplicateInFile && ! array_filter($rowErrors, fn ($message) => str_contains($message, 'required') || str_contains($message, 'valid email') || str_contains($message, 'Role must'))) $status = 'attention';
+            $canUpdate = $status === 'attention' && ! $ambiguous && $matched && ! $duplicateInFile;
+            $records[] = ['row' => $row, 'name' => $name, 'email' => $email, 'role' => $role,
+                'serial_no' => $serial !== '' ? $serial : null, 'referred_by_member_id' => $referrer?->id,
+                'status' => $status, 'messages' => array_values(array_unique($rowErrors)), 'decision' => null,
+                'can_update' => (bool) $canUpdate, 'matched_user_id' => $canUpdate ? $matched->id : null,
+                'matched_account' => $matched ? ['id' => $matched->id, 'name' => $matched->name, 'email' => $matched->email, 'role' => $matched->role, 'serial_no' => $matched->serial_no] : null,
+                'update_summary' => $canUpdate ? ['name' => ['from' => $matched->name, 'to' => $name]] : null,
+            ];
         }
 
-        if (!$records && !$errors) throw ValidationException::withMessages(['file' => 'The upload contains no account rows.']);
-        $token = null;
-        if (!$errors) {
-            $token = (string) Str::uuid();
-            Cache::put($this->previewKey($actor->id, $token), $records, now()->addMinutes(15));
-        }
+        if (! $records) throw ValidationException::withMessages(['file' => 'The upload contains no account rows.']);
+        $token = (string) Str::uuid();
+        Cache::put($this->previewKey($actor->id, $token), $records, now()->addMinutes(15));
         return response()->json([
             'preview_token' => $token,
-            'valid_count' => count($records),
-            'error_count' => count($errors),
-            'errors' => $errors,
-            'rows' => array_map(fn ($row) => ['row' => $row['row'], 'name' => $row['name'], 'email' => $row['email'], 'role' => $row['role'], 'serial_no' => $row['serial_no'] ?: null, 'serial_will_be_generated' => $row['serial_no'] === null], $records),
+            ...$this->previewCounts($records),
+            'rows' => array_map(fn ($row) => $row + ['serial_will_be_generated' => $row['serial_no'] === null], $records),
             'expires_in_minutes' => 15,
         ]);
+    }
+
+    public function resolve(Request $request)
+    {
+        $data = $request->validate(['preview_token' => ['required', 'uuid'], 'row' => ['required', 'integer', 'min:1'], 'action' => ['required', 'in:update_existing,skip']]);
+        $key = $this->previewKey($request->user()->id, $data['preview_token']);
+        $records = Cache::get($key);
+        abort_unless(is_array($records), 410, 'This preview expired. Upload the file again to review it.');
+        $index = collect($records)->search(fn ($record) => $record['row'] === (int) $data['row']);
+        abort_if($index === false, 404, 'That row is not part of this preview.');
+        $record = $records[$index];
+        if ($data['action'] === 'update_existing') abort_unless($record['status'] === 'attention' && $record['can_update'], 422, 'This row cannot be safely matched to one existing account. Correct the file or skip the row.');
+        elseif (! in_array($record['status'], ['attention', 'invalid'], true)) abort(422, 'Only rows requiring attention can be skipped here.');
+        $records[$index]['decision'] = $data['action'];
+        Cache::put($key, $records, now()->addMinutes(15));
+        return response()->json(['message' => $data['action'] === 'skip' ? 'Row marked to skip.' : 'Row will update only the existing account name.', ...$this->previewCounts($records),
+            'row' => $records[$index]]);
     }
 
     public function confirm(Request $request)
@@ -131,42 +149,91 @@ class AdminBulkUserController extends Controller
         $data = $request->validate(['preview_token' => ['required', 'uuid']]);
         $actor = $request->user();
         $key = $this->previewKey($actor->id, $data['preview_token']);
+        if ($result = Cache::get($key.':result')) return response()->json($result);
         $records = Cache::get($key);
         abort_unless(is_array($records) && $records !== [], 410, 'This preview expired or was already imported. Upload the file again to create a fresh preview.');
         if (! filled(config('bulk_users.default_password'))) {
             throw ValidationException::withMessages(['configuration' => 'Bulk upload is disabled until BULK_USER_DEFAULT_PASSWORD is configured.']);
         }
-        abort_unless(Cache::add($key.':consumed', true, now()->addMinutes(15)), 409, 'This import preview has already been submitted.');
+        abort_unless(Cache::add($key.':consumed', true, now()->addDay()), 409, 'This import is still processing. Please check the results before trying again.');
 
-        try {
-            $summary = DB::transaction(function () use ($records): array {
-                $password = Hash::make((string) config('bulk_users.default_password'));
-                $created = [];
-                foreach ($records as $record) {
-                    if (User::query()->whereRaw('LOWER(email) = ?', [$record['email']])->exists()) {
-                        throw ValidationException::withMessages(['import' => "Email {$record['email']} was created after preview. Upload a fresh file and review it again."]);
-                    }
-                    if ($record['serial_no'] && User::query()->where('serial_no', $record['serial_no'])->exists()) {
-                        throw ValidationException::withMessages(['import' => "Serial number {$record['serial_no']} was assigned after preview. Upload a fresh file and review it again."]);
-                    }
-                    $user = User::create(['name' => $record['name'], 'email' => $record['email'], 'role' => $record['role'], 'password' => $password]);
-                    $user->forceFill(['serial_no' => $record['serial_no'] ?? $user->serial_no, 'must_change_password' => true])->save();
-                    if ($user->is_learner && $record['referred_by_member_id']) {
-                        $memberStillValid = User::query()->whereKey($record['referred_by_member_id'])->whereIn('role', ['admin', 'member'])->exists();
-                        abort_unless($memberStillValid, 409, 'A referring Admin or Member changed before import confirmation. Upload a fresh file.');
-                        $user->forceFill(['referred_by_member_id' => $record['referred_by_member_id']])->save();
-                    }
-                    $created[] = ['email' => $user->email, 'role' => $user->role, 'serial_no' => $user->serial_no];
+        $password = Hash::make((string) config('bulk_users.default_password'));
+        $results = [];
+        foreach ($records as $record) {
+            $result = ['row' => $record['row'], 'name' => $record['name'], 'email' => $record['email'], 'status' => '', 'message' => ''];
+            if ($record['status'] === 'invalid') {
+                $result['status'] = 'skipped'; $result['message'] = implode(' ', $record['messages']); $results[] = $result; continue;
+            }
+            if ($record['status'] === 'attention' && $record['decision'] === 'skip') {
+                $result['status'] = 'skipped'; $result['message'] = 'Skipped by administrator.'; $results[] = $result; continue;
+            }
+            if ($record['status'] === 'attention' && $record['decision'] !== 'update_existing') {
+                $result['status'] = 'attention'; $result['message'] = implode(' ', $record['messages']) ?: 'Choose Update Existing Account or Skip Row.'; $results[] = $result; continue;
+            }
+            try {
+                if ($record['status'] === 'attention') {
+                    DB::transaction(function () use ($record): void {
+                        $existing = User::query()->lockForUpdate()->find($record['matched_user_id']);
+                        if (! $existing) throw new \RuntimeException('The matched account is no longer available.');
+                        $emailMatch = User::query()->whereRaw('LOWER(email) = ?', [$record['email']])->value('id');
+                        $serialMatch = $record['serial_no'] ? User::query()->where('serial_no', $record['serial_no'])->value('id') : null;
+                        if (($emailMatch && (int) $emailMatch !== $existing->id) || ($serialMatch && (int) $serialMatch !== $existing->id)) throw new \RuntimeException('The row now matches more than one account. Correct the file and upload it again.');
+                        if ((int) ($emailMatch ?: $serialMatch) !== $existing->id) throw new \RuntimeException('The matched account changed after preview. Review a fresh preview.');
+                        $existing->forceFill(['name' => $record['name']])->save();
+                    });
+                    $result['status'] = 'updated'; $result['message'] = 'Updated name only. Email, serial number, role, password, learning history, and referral history were kept.';
+                } else {
+                    $user = DB::transaction(function () use ($record, $password): User {
+                        if (User::query()->whereRaw('LOWER(email) = ?', [$record['email']])->exists()) throw new \RuntimeException('This email was assigned after preview. Review a fresh preview.');
+                        if ($record['serial_no'] && User::query()->where('serial_no', $record['serial_no'])->exists()) throw new \RuntimeException('This serial number was assigned after preview. Review a fresh preview.');
+                        $user = User::create(['name' => $record['name'], 'email' => $record['email'], 'role' => $record['role'], 'password' => $password]);
+                        $user->forceFill(['serial_no' => $record['serial_no'] ?? $user->serial_no, 'must_change_password' => true])->save();
+                        if ($user->is_learner && $record['referred_by_member_id']) {
+                            $referrerStillValid = User::query()->whereKey($record['referred_by_member_id'])->whereIn('role', ['admin', 'member'])->exists();
+                            if (! $referrerStillValid) throw new \RuntimeException('The referring account changed after preview. Review a fresh preview.');
+                            $user->forceFill(['referred_by_member_id' => $record['referred_by_member_id']])->save();
+                        }
+                        return $user;
+                    });
+                    $result['status'] = 'imported'; $result['message'] = 'Account created.';
+                    $result['email'] = $user->email; $result['role'] = $user->role; $result['serial_no'] = $user->serial_no;
                 }
-                return ['created_count' => count($created), 'created' => $created,
-                    'counts_by_role' => collect($created)->countBy('role')->all()];
-            });
-            Cache::forget($key);
-            return response()->json($summary);
-        } catch (Throwable $exception) {
-            Cache::forget($key.':consumed');
-            throw $exception;
+            } catch (Throwable $exception) {
+                $result['status'] = 'failed';
+                $result['message'] = $exception instanceof \RuntimeException ? $exception->getMessage() : 'This row could not be saved. Review the account details and try again with a fresh upload.';
+            }
+            $results[] = $result;
         }
+
+        $summary = ['total_rows' => count($records), 'imported_count' => count(array_filter($results, fn ($row) => $row['status'] === 'imported')),
+            'updated_count' => count(array_filter($results, fn ($row) => $row['status'] === 'updated')),
+            'skipped_count' => count(array_filter($results, fn ($row) => $row['status'] === 'skipped')),
+            'attention_count' => count(array_filter($results, fn ($row) => $row['status'] === 'attention')),
+            'failed_count' => count(array_filter($results, fn ($row) => $row['status'] === 'failed')),
+            'created_count' => count(array_filter($results, fn ($row) => $row['status'] === 'imported')), 'results' => $results];
+        Cache::put($key.':result', $summary, now()->addDay());
+        Cache::forget($key);
+        return response()->json($summary);
+    }
+
+    public function downloadResults(Request $request, string $token)
+    {
+        abort_unless(Str::isUuid($token), 404);
+        $summary = Cache::get($this->previewKey($request->user()->id, $token).':result');
+        abort_unless(is_array($summary), 404, 'Import results are no longer available.');
+        return app(\App\Services\ReportCsvExporter::class)->download('bulk-user-import-results.csv', [
+            ['key' => 'row', 'label' => 'File row'], ['key' => 'name', 'label' => 'Name'], ['key' => 'email', 'label' => 'Email'],
+            ['key' => 'role', 'label' => 'Role'], ['key' => 'status', 'label' => 'Result'], ['key' => 'message', 'label' => 'Details'],
+        ], $summary['results']);
+    }
+
+    private function previewCounts(array $records): array
+    {
+        $ready = count(array_filter($records, fn ($row) => $row['status'] === 'ready'));
+        $attention = count(array_filter($records, fn ($row) => $row['status'] === 'attention'));
+        $invalid = count(array_filter($records, fn ($row) => $row['status'] === 'invalid'));
+        return ['total_rows' => count($records), 'ready_count' => $ready, 'attention_count' => $attention, 'invalid_count' => $invalid,
+            'valid_count' => $ready, 'error_count' => $attention + $invalid];
     }
 
     private function previewKey(int $userId, string $token): string { return 'bulk-user-preview:'.$userId.':'.$token; }

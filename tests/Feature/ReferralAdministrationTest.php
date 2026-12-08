@@ -1,6 +1,9 @@
 <?php
 
 use App\Models\Category;
+use App\Models\PersonalReferralAttribution;
+use App\Models\PromotionalAttribution;
+use App\Models\PromotionalCampaign;
 use App\Models\StudentCategoryProgress;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -25,6 +28,32 @@ it('lets administrators assign and remove valid referrers and audits each change
     expect($student->fresh()->referred_by_member_id)->toBeNull()
         ->and(DB::table('administrative_audits')->where('subject_user_id', $student->id)->count())->toBe(2)
         ->and(DB::table('administrative_audits')->where('subject_user_id', $student->id)->orderBy('id')->first()->previous_referrer_id)->toBeNull();
+});
+
+it('allows Admin and Super Admin to assign a separate campaign while preserving personal attribution', function () {
+    $admin = referralAdminUser('admin', 'campaign-assignment-admin@example.test');
+    $superAdmin = referralAdminUser('super_admin', 'campaign-assignment-super@example.test');
+    $member = referralAdminUser('member', 'campaign-assignment-guide@example.test');
+    $student = referralAdminUser('student', 'campaign-assignment-student@example.test');
+    $campaignOwner = referralAdminUser('student', 'campaign-assignment-owner@example.test');
+    $campaign = PromotionalCampaign::query()->create(['owner_user_id' => $campaignOwner->id, 'name' => 'Assigned campaign', 'category' => 'other', 'source' => 'events', 'referral_code' => 'ASSIGNCAMPAIGN123']);
+    PersonalReferralAttribution::query()->create(['referrer_user_id' => $member->id, 'student_id' => $student->id, 'referral_code' => $member->referral_code, 'registered_at' => now()]);
+    PromotionalAttribution::query()->create(['student_id' => $student->id, 'campaign_id' => $campaign->id, 'promotion_user_id' => $campaignOwner->id,
+        'campaign_category' => $campaign->category, 'campaign_source' => $campaign->source, 'referral_code' => $campaign->referral_code, 'registered_at' => now()]);
+
+    $this->actingAs($admin)->putJson("/api/admin/students/{$student->id}/referral-campaign", ['campaign_id' => $campaign->id])->assertOk();
+    $this->putJson("/api/admin/students/{$student->id}/referrer", ['referrer_id' => $superAdmin->id])->assertOk();
+    expect($student->fresh()->student_referral_campaign_id)->toBe($campaign->id)
+        ->and($student->fresh()->referred_by_member_id)->toBe($superAdmin->id)
+        ->and(PersonalReferralAttribution::query()->where('student_id', $student->id)->value('referrer_user_id'))->toBe($member->id)
+        ->and(PromotionalAttribution::query()->where('student_id', $student->id)->value('campaign_id'))->toBe($campaign->id);
+
+    $this->actingAs($admin)->getJson('/api/admin/referrers')->assertOk()->assertJsonFragment(['role' => 'super_admin', 'email' => $superAdmin->email]);
+    $this->actingAs($member)->putJson("/api/admin/students/{$student->id}/referral-campaign", ['campaign_id' => null])->assertForbidden();
+    $this->actingAs($member)->putJson("/api/admin/students/{$student->id}/referrer", ['referrer_id' => $superAdmin->id])->assertForbidden();
+    $this->actingAs($superAdmin)->putJson("/api/admin/students/{$student->id}/referral-campaign", ['campaign_id' => null])->assertOk();
+    expect($student->fresh()->student_referral_campaign_id)->toBeNull()
+        ->and(PromotionalAttribution::query()->where('student_id', $student->id)->count())->toBe(1);
 });
 
 it('updates bulk student referrals atomically and preserves student history', function () {

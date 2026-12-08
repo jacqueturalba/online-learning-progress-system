@@ -29,6 +29,8 @@ class User extends Authenticatable
     public function referredByMember() { return $this->belongsTo(self::class, 'referred_by_member_id'); }
     public function promotionalCampaigns() { return $this->hasMany(PromotionalCampaign::class, 'owner_user_id'); }
     public function promotionalAttribution() { return $this->hasOne(PromotionalAttribution::class, 'student_id'); }
+    public function referralCampaign() { return $this->belongsTo(PromotionalCampaign::class, 'student_referral_campaign_id'); }
+    public function personalReferralAttributions() { return $this->hasMany(PersonalReferralAttribution::class, 'referrer_user_id'); }
 
     protected static function booted(): void
     {
@@ -65,7 +67,7 @@ class User extends Authenticatable
             }
         }
 
-        if (in_array($this->role, ['admin', 'member'], true)) {
+        if (in_array($this->role, ['admin', 'member', 'super_admin', 'student'], true)) {
             if (blank($this->referral_code)) {
                 do { $code = Str::upper(Str::random(20)); }
                 while (static::query()->where('referral_code', $code)->exists());

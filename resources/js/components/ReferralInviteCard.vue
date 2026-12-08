@@ -45,7 +45,7 @@ async function downloadQr() {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(objectUrl);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 </script>
 
@@ -54,7 +54,7 @@ async function downloadQr() {
     <div class="invite-copy">
       <p class="eyebrow">YOUR INVITATION LINK</p>
       <h2>Invite someone to study</h2>
-      <p>Share your personal link or let someone scan your QR code to register under your {{ accountLabel }} account.</p>
+      <p v-if="accountLabel === 'Student'">Share this link or QR code with someone who wants to register for Bible Study. Their registration will be attributed to your invitation, and you can see them in your Referral tab.</p><p v-else>Share your personal link or let someone scan your QR code to register under your {{ accountLabel }} account.</p>
       <code class="invite-url">{{ referralUrl }}</code>
       <div class="invite-actions">
         <button class="primary" type="button" @click="copyLink"><Check v-if="copied" :size="16" /><Copy v-else :size="16" />{{ copied ? 'Copied' : 'Copy link' }}</button>

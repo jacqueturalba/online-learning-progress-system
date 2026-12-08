@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Models\PersonalReferralAttribution;
+use App\Models\PromotionalCampaign;
 use App\Services\ReportXlsxExporter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -18,20 +20,68 @@ class AdminReferralController extends Controller
 
     public function referrers()
     {
-        return response()->json(['referrers' => User::query()->whereIn('role', ['admin', 'member'])->where('is_active', true)
-            ->orderBy('role')->orderBy('name')->get(['id', 'name', 'role', 'serial_no'])]);
+        return response()->json(['referrers' => User::query()->whereIn('role', ['member', 'admin', 'super_admin'])->where('is_active', true)
+            ->orderBy('role')->orderBy('name')->get(['id', 'name', 'email', 'role', 'serial_no'])]);
+    }
+
+    public function campaignsForAssignment(Request $request)
+    {
+        $data = $request->validate(['search' => ['nullable', 'string', 'max:120']]);
+        $campaigns = PromotionalCampaign::query()->with('owner:id,name,email')
+            ->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%'))
+            ->orderBy('name')->limit(500)->get()->map(fn (PromotionalCampaign $campaign) => [
+                'id' => $campaign->id, 'name' => $campaign->name, 'category' => $campaign->category, 'source' => $campaign->source,
+                'is_active' => (bool) $campaign->is_active, 'owner_name' => $campaign->owner?->name, 'owner_email' => $campaign->owner?->email,
+                'referral_url' => url('/register?campaign='.rawurlencode($campaign->referral_code)),
+            ])->values();
+        return response()->json(['campaigns' => $campaigns]);
+    }
+
+    public function assignCampaign(Request $request, User $student)
+    {
+        abort_unless($student->is_learner, 404);
+        $data = $request->validate(['campaign_id' => ['present', 'nullable', 'integer', Rule::exists('promotional_campaigns', 'id')]]);
+        return DB::transaction(function () use ($request, $student, $data) {
+            $student = User::query()->lockForUpdate()->findOrFail($student->id);
+            $nextId = $data['campaign_id'] ?? null;
+            if ((int) $student->student_referral_campaign_id === (int) $nextId) {
+                return response()->json(['message' => 'This promotional link is already assigned.', 'student' => $this->referralData($student)]);
+            }
+            $old = $student->referralCampaign()->first();
+            $next = $nextId ? PromotionalCampaign::query()->findOrFail($nextId) : null;
+            $student->forceFill(['student_referral_campaign_id' => $next?->id])->save();
+            DB::table('administrative_audits')->insert(['actor_user_id' => $request->user()->id, 'subject_user_id' => $student->id,
+                'action' => 'student.referral_campaign.changed', 'subject_name' => $student->name, 'subject_email' => $student->email,
+                'metadata' => json_encode(['previous_campaign_id' => $old?->id, 'previous_campaign_name' => $old?->name,
+                    'new_campaign_id' => $next?->id, 'new_campaign_name' => $next?->name]), 'created_at' => now()]);
+            return response()->json(['message' => 'Promotional link assignment updated. Registration attribution history was preserved.', 'student' => $this->referralData($student->fresh())]);
+        });
+    }
+
+    public function mine(Request $request)
+    {
+        $owner = $request->user();
+        $registrations = PersonalReferralAttribution::query()->with('student:id,name,is_active')
+            ->where('referrer_user_id', $owner->id)->orderByDesc('registered_at')->orderByDesc('id')->limit(500)->get()
+            ->map(fn (PersonalReferralAttribution $attribution) => [
+                'name' => $attribution->student?->name ?? 'Account unavailable',
+                'registered_at' => $attribution->registered_at,
+                'status' => $attribution->student?->is_active ? 'Active' : 'Inactive',
+            ])->values();
+        return response()->json(['referral_url' => url('/register?ref='.rawurlencode((string) $owner->referral_code)),
+            'registrations' => $registrations, 'registration_count' => $registrations->count()]);
     }
 
     public function assign(Request $request, User $student)
     {
         abort_unless($student->is_learner, 404);
-        $data = $request->validate(['referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))]]);
+        $data = $request->validate(['referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member', 'super_admin'])->where('is_active', true))]]);
         return DB::transaction(function () use ($request, $student, $data) {
             $student = User::query()->lockForUpdate()->findOrFail($student->id);
             $nextId = $data['referrer_id'] ?? null;
             if ((int) $student->referred_by_member_id === (int) $nextId) return response()->json(['message' => 'This student already has that referrer.', 'student' => $this->referralData($student)], 422);
             $old = $student->referredByMember()->first();
-            $next = $nextId ? User::query()->whereKey($nextId)->whereIn('role', ['admin', 'member'])->firstOrFail() : null;
+            $next = $nextId ? User::query()->whereKey($nextId)->whereIn('role', ['admin', 'member', 'super_admin'])->where('is_active', true)->firstOrFail() : null;
             $student->forceFill(['referred_by_member_id' => $next?->id])->save();
             $this->auditReferral($request, $student, $old, $next, 'student.referrer.changed');
             return response()->json(['message' => 'Student referrer updated.', 'student' => $this->referralData($student->fresh())]);
@@ -42,12 +92,12 @@ class AdminReferralController extends Controller
     {
         $data = $request->validate([
             'student_ids' => ['required', 'array', 'min:1', 'max:500'], 'student_ids.*' => ['required', 'integer', 'distinct'],
-            'referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))],
+            'referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member', 'super_admin'])->where('is_active', true))],
         ]);
         return DB::transaction(function () use ($request, $data) {
             $students = User::query()->whereIn('id', $data['student_ids'])->where('is_learner', true)->orderBy('id')->lockForUpdate()->get();
             if ($students->count() !== count($data['student_ids'])) throw ValidationException::withMessages(['student_ids' => 'One or more selected accounts are no longer Students. No changes were made.']);
-            $next = isset($data['referrer_id']) ? User::query()->whereKey($data['referrer_id'])->whereIn('role', ['admin', 'member'])->firstOrFail() : null;
+            $next = isset($data['referrer_id']) ? User::query()->whereKey($data['referrer_id'])->whereIn('role', ['admin', 'member', 'super_admin'])->where('is_active', true)->firstOrFail() : null;
             $changed = [];
             foreach ($students as $student) {
                 $oldId = $student->referred_by_member_id;
@@ -66,7 +116,7 @@ class AdminReferralController extends Controller
         $actor = $request->user();
         $data = $request->validate(['referrer_id' => ['nullable', 'string', 'max:32', function ($attribute, $value, $fail): void {
             if ($value === 'none') return;
-            if (! ctype_digit((string) $value) || ! User::query()->whereKey($value)->whereIn('role', ['admin', 'member'])->exists()) $fail('Choose a valid Admin or Member referrer.');
+            if (! ctype_digit((string) $value) || ! User::query()->whereKey($value)->whereIn('role', ['admin', 'member', 'super_admin'])->exists()) $fail('Choose a valid Member, Admin, or Super Admin referrer.');
         }], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)], 'format' => ['nullable', 'in:xlsx']]);
         $memberMode = $actor->role === 'member';
         if ($memberMode && ! empty($data['referrer_id']) && $data['referrer_id'] !== (string) $actor->id) abort(403, 'Members can only view their own referrals.');
@@ -90,7 +140,7 @@ class AdminReferralController extends Controller
             ['key' => 'name', 'label' => 'Student'], ['key' => 'phone', 'label' => 'Phone'], ['key' => 'email', 'label' => 'Email'], ['key' => 'address', 'label' => 'Address'], ['key' => 'category', 'label' => 'Student category'], ['key' => 'referrer_name', 'label' => 'Guide / Referrer'],
             ], $rows);
         }
-        $referrers = $memberMode ? [] : User::query()->whereIn('role', ['admin', 'member'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role']);
+        $referrers = $memberMode ? [] : User::query()->whereIn('role', ['admin', 'member', 'super_admin'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role']);
         $page = $query->orderBy('name')->orderBy('id')->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
         $rows = $page->getCollection()->map(fn (User $student) => ['id' => $student->id, 'name' => $student->name, 'phone_country_code' => $student->phone_country_code, 'phone_number' => $student->phone_number,
             'email' => $student->email, 'address' => $student->address, 'category' => $student->current_category_name,
@@ -158,7 +208,10 @@ class AdminReferralController extends Controller
     private function referralData(User $student): array
     {
         $referrer = $student->referredByMember;
-        return ['id' => $student->id, 'name' => $student->name, 'referrer' => $referrer ? ['id' => $referrer->id, 'name' => $referrer->name, 'role' => $referrer->role, 'serial_no' => $referrer->serial_no] : null];
+        $campaign = $student->referralCampaign;
+        return ['id' => $student->id, 'name' => $student->name,
+            'referrer' => $referrer ? ['id' => $referrer->id, 'name' => $referrer->name, 'email' => $referrer->email, 'role' => $referrer->role, 'serial_no' => $referrer->serial_no] : null,
+            'referral_campaign' => $campaign ? ['id' => $campaign->id, 'name' => $campaign->name, 'category' => $campaign->category, 'source' => $campaign->source, 'is_active' => $campaign->is_active] : null];
     }
 
     private function auditReferral(Request $request, User $student, ?User $old, ?User $next, string $action): void
