@@ -2,7 +2,9 @@
 import { ref } from 'vue';
 
 const props = defineProps<{ canImportAdmins: boolean }>();
-const file = ref<File | null>(null), preview = ref<any>(null), loading = ref(false), message = ref(''), error = ref('');
+type PreviewRow = { row:number; name:string; email:string; role:string; serial_no:string|null; serial_will_be_generated:boolean; status:'ready'|'attention'|'invalid'; messages:string[]; matched_account?:{name:string;email:string;role:string;serial_no:string|null}|null; can_update:boolean; decision:'update_existing'|'skip'|null; update_summary?:{name:{from:string;to:string}}|null };
+type Preview = { preview_token:string; total_rows:number; ready_count:number; attention_count:number; invalid_count:number; rows:PreviewRow[]; expires_in_minutes:number };
+const file = ref<File | null>(null), preview = ref<Preview | null>(null), result = ref<any>(null), loading = ref(false), message = ref(''), error = ref('');
 async function request(url: string, init: RequestInit = {}) {
   const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content || '';
   const response = await fetch(url, { credentials: 'same-origin', ...init, headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf, ...init.headers } });
@@ -21,23 +23,40 @@ async function download(format: 'csv' | 'xlsx') {
 }
 async function inspect() {
   if (!file.value) return;
-  loading.value = true; error.value = ''; message.value = ''; preview.value = null;
+  loading.value = true; error.value = ''; message.value = ''; preview.value = null; result.value = null;
   try {
     const form = new FormData(); form.append('file', file.value);
     preview.value = await request('/api/admin/users/bulk/preview', { method: 'POST', body: form });
   } catch (e) { error.value = (e as Error).message; }
   finally { loading.value = false; }
 }
+async function resolveRow(row: PreviewRow, action: 'update_existing'|'skip') {
+  if (!preview.value || loading.value) return;
+  if (action === 'update_existing' && row.update_summary && !window.confirm(`Update the existing account name from “${row.update_summary.name.from}” to “${row.update_summary.name.to}”? Email, serial number, role, password, learner identity, learning history, and referral history will stay unchanged.`)) return;
+  loading.value = true; error.value = '';
+  try {
+    const body = await request('/api/admin/users/bulk/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_token: preview.value.preview_token, row: row.row, action }) });
+    const index = preview.value.rows.findIndex(item => item.row === row.row);
+    if (index >= 0) preview.value.rows[index] = body.row;
+    preview.value = { ...preview.value, ready_count: body.ready_count, attention_count: body.attention_count, invalid_count: body.invalid_count };
+    message.value = body.message;
+  } catch (caught) { error.value = (caught as Error).message; }
+  finally { loading.value = false; }
+}
 async function confirmImport() {
   if (!preview.value?.preview_token) return;
   loading.value = true; error.value = '';
   try {
-    const result = await request('/api/admin/users/bulk/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_token: preview.value.preview_token }) });
-    message.value = `${result.created_count} account${result.created_count === 1 ? '' : 's'} imported. Temporary passwords were assigned from server configuration; each account must change its password at first sign in.`;
-    preview.value = null; file.value = null;
+    const summary = await request('/api/admin/users/bulk/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_token: preview.value.preview_token }) });
+    result.value = summary;
+    message.value = `${summary.imported_count} imported · ${summary.updated_count} updated · ${summary.skipped_count} skipped · ${summary.attention_count} need attention · ${summary.failed_count} failed.`;
+    file.value = null;
   } catch (e) { error.value = (e as Error).message; }
   finally { loading.value = false; }
 }
+function downloadResults() { if (preview.value?.preview_token) window.location.href = `/api/admin/users/bulk/results/${preview.value.preview_token}`; }
+function statusLabel(row:PreviewRow) { if (row.decision === 'skip') return 'Will skip'; if (row.decision === 'update_existing') return 'Will update'; return row.status === 'ready' ? 'Ready to import' : row.status === 'attention' ? 'Requires attention' : 'Invalid'; }
+const readyToProcess = () => (preview.value?.ready_count || 0) + (preview.value?.rows.filter(row => row.decision === 'update_existing' || row.decision === 'skip').length || 0);
 </script>
 
 <template>
@@ -48,11 +67,11 @@ async function confirmImport() {
       <article class="panel"><p class="eyebrow">02 · REVIEW</p><h3>Upload and preview</h3><label class="file-drop">Choose a CSV or .xlsx file<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="file = ($event.target as HTMLInputElement).files?.[0] || null" /></label><p v-if="file" class="muted">{{ file.name }} · {{ Math.ceil(file.size / 1024) }} KB</p><p v-if="!props.canImportAdmins" class="muted">Admin and Super Admin imports are restricted to Super Admin accounts.</p><button class="primary" type="button" :disabled="!file || loading" @click="inspect">{{ loading ? 'Checking file…' : 'Validate and preview' }}</button></article>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p><p v-if="message" class="success" role="status">{{ message }}</p>
-    <article v-if="preview" class="panel preview-panel"><div class="preview-heading"><div><p class="eyebrow">03 · CONFIRM</p><h3>Import preview</h3></div><div class="preview-counts"><strong>{{ preview.valid_count }} ready</strong><span>{{ preview.error_count }} rows with errors</span></div></div>
-      <p class="muted">Passwords are not included in the preview. A configured temporary password will be assigned and must be changed at first sign in.</p>
-      <div v-if="preview.rows?.length" class="table-scroll"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Serial number</th></tr></thead><tbody><tr v-for="row in preview.rows" :key="row.row"><td>{{ row.row }}</td><td>{{ row.name }}</td><td>{{ row.email }}</td><td>{{ row.role }}</td><td>{{ row.serial_no || 'Generated on import' }}</td></tr></tbody></table></div>
-      <div v-if="preview.errors?.length" class="row-errors"><h4>Rows to fix</h4><ul><li v-for="row in preview.errors" :key="row.row"><b>Row {{ row.row }}<span v-if="row.email"> · {{ row.email }}</span></b><ul><li v-for="text in row.messages" :key="text">{{ text }}</li></ul></li></ul></div>
-      <footer class="action-row"><button class="primary" type="button" :disabled="loading || !preview.preview_token || preview.error_count" @click="confirmImport">{{ loading ? 'Importing…' : `Import ${preview.valid_count} accounts` }}</button><small v-if="preview.expires_in_minutes">Preview expires in {{ preview.expires_in_minutes }} minutes.</small></footer>
+    <article v-if="preview" class="panel preview-panel"><div class="preview-heading"><div><p class="eyebrow">03 · REVIEW</p><h3>Import preview</h3></div><div class="preview-counts"><strong>{{ preview.total_rows }} total rows</strong><span>{{ preview.ready_count }} ready · {{ preview.attention_count }} need attention · {{ preview.invalid_count }} invalid</span></div></div>
+      <p class="muted">Ready rows can be imported while other rows remain unresolved. Duplicate updates change the account name only; email, serial number, role, password, learner identity, progress, and referral history stay unchanged.</p>
+      <div v-if="preview.rows?.length" class="table-scroll"><table><thead><tr><th>Row</th><th>Account details</th><th>Current match / reason</th><th>Review</th></tr></thead><tbody><tr v-for="row in preview.rows" :key="row.row" :class="`import-row-${row.status}`"><td>{{ row.row }}</td><td><b>{{ row.name || 'Name missing' }}</b><small>{{ row.email || 'Email missing' }} · {{ row.role || 'Role missing' }}</small><small>Serial: {{ row.serial_no || (row.serial_will_be_generated ? 'Generated on import' : '—') }}</small></td><td><template v-if="row.matched_account"><b>{{ row.matched_account.name }}</b><small>{{ row.matched_account.email }} · {{ row.matched_account.role }} · {{ row.matched_account.serial_no || 'No serial' }}</small></template><ul v-if="row.messages?.length"><li v-for="text in row.messages" :key="text">{{ text }}</li></ul></td><td><strong>{{ statusLabel(row) }}</strong><div v-if="row.status !== 'ready' && !result" class="row-actions"><button v-if="row.status === 'attention' && row.can_update && row.decision !== 'update_existing'" class="secondary-button" :disabled="loading" @click="resolveRow(row,'update_existing')">Update existing account</button><button v-if="!row.decision" class="secondary-button" :disabled="loading" @click="resolveRow(row,'skip')">Skip row</button></div></td></tr></tbody></table></div>
+      <footer v-if="!result" class="action-row"><button class="primary" type="button" :disabled="loading || !preview.preview_token || !readyToProcess()" @click="confirmImport">{{ loading ? 'Processing rows…' : `Import ${preview.ready_count} and apply selected updates` }}</button><small v-if="preview.expires_in_minutes">Preview expires in {{ preview.expires_in_minutes }} minutes.</small></footer>
+      <section v-if="result" class="import-results"><h4>Import results</h4><p>{{ message }}</p><button class="secondary-button" type="button" @click="downloadResults">Download row results CSV</button><div class="table-scroll"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Result</th><th>Details</th></tr></thead><tbody><tr v-for="row in result.results" :key="row.row"><td>{{ row.row }}</td><td>{{ row.name }}</td><td>{{ row.email }}</td><td>{{ row.status }}</td><td>{{ row.message }}</td></tr></tbody></table></div></section>
     </article>
   </section>
 </template>

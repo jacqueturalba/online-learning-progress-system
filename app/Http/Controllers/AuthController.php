@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Models\PersonalReferralAttribution;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -27,9 +28,14 @@ class AuthController extends Controller
         try {
             $user = DB::transaction(function () use ($request, $data): User {
                 $referrerId = $request->session()->get('registration_referrer_id');
-                $referrer = $referrerId ? User::query()->whereKey($referrerId)->whereIn('role', ['admin', 'member'])->first() : null;
+                $referrer = $referrerId ? User::query()->whereKey($referrerId)->whereIn('role', ['student', 'member', 'admin', 'super_admin'])->first() : null;
                 $user = User::create([...$data, 'role' => 'student']);
-                if ($referrer) $user->forceFill(['referred_by_member_id' => $referrer->id])->save();
+                if ($referrer) {
+                    $user->forceFill(['referred_by_member_id' => $referrer->id])->save();
+                    PersonalReferralAttribution::query()->firstOrCreate(['student_id' => $user->id], [
+                        'referrer_user_id' => $referrer->id, 'referral_code' => (string) $referrer->referral_code, 'registered_at' => now(),
+                    ]);
+                }
                 $campaignId = $request->session()->get('registration_campaign_id');
                 $campaign = $campaignId ? \App\Models\PromotionalCampaign::query()->lockForUpdate()->whereKey($campaignId)->where('is_active', true)->first() : null;
                 if ($campaign) \App\Models\PromotionalAttribution::query()->firstOrCreate(['student_id' => $user->id], [
@@ -45,7 +51,7 @@ class AuthController extends Controller
             throw $exception;
         }
 
-        $request->session()->forget('registration_referrer_id');
+        $request->session()->forget(['registration_referrer_id', 'registration_referral_code']);
         $request->session()->forget('registration_campaign_id');
         Auth::login($user, true);
         $request->session()->regenerate();

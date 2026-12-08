@@ -118,17 +118,27 @@ class AdminReportController extends Controller
             ->join('lessons as l', 'l.id', '=', 'p.lesson_id')
             ->join('categories as c', 'c.id', '=', 'l.category_id')
             ->join('users as u', 'u.id', '=', 'p.student_id')
+            ->leftJoin('zoom_batch_memberships as current_report_membership', function ($join): void {
+                $join->on('current_report_membership.student_id', '=', 'u.id')->where('current_report_membership.status', 'active')
+                    ->whereNotExists(function (Builder $newer): void {
+                        $newer->selectRaw('1')->from('zoom_batch_memberships as newer_current_report_membership')
+                            ->whereColumn('newer_current_report_membership.student_id', 'current_report_membership.student_id')
+                            ->where('newer_current_report_membership.status', 'active')
+                            ->whereColumn('newer_current_report_membership.id', '>', 'current_report_membership.id');
+                    });
+            })
+            ->leftJoin('zoom_batches as current_report_batch', 'current_report_batch.id', '=', 'current_report_membership.zoom_batch_id')
             ->where('u.is_learner', true)->where('p.is_completed', true)->whereNotNull('p.completed_at');
         HistoricalBatchScope::join($query, 'p.student_id', 'p.completed_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
         HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
 
-        return $query->groupBy('l.id', 'l.title', 'l.sort_order', 'l.category_id', 'c.name', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
+        return $query->groupBy('l.id', 'l.title', 'l.sort_order', 'l.category_id', 'c.name', 'report_batch_membership.zoom_batch_id', 'report_batch.name', 'current_report_membership.zoom_batch_id', 'current_report_batch.name')
             ->orderBy('c.name')->orderBy('l.sort_order')->orderBy('l.id')
             ->select(['l.id as lesson_id', 'l.title as lesson_title', 'l.category_id', 'c.name as category_name'])
             ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
-            ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
+            ->addSelect('current_report_membership.zoom_batch_id as current_batch_id')->selectRaw("COALESCE(current_report_batch.name, 'No batch assigned') as current_batch_name")
             ->selectRaw('COUNT(DISTINCT p.student_id) as completed_students')
             ->selectRaw('MAX(p.completed_at) as latest_completion')
             ->orderBy('report_batch.name');

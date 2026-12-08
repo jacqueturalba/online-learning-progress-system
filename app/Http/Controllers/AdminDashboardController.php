@@ -27,7 +27,7 @@ class AdminDashboardController extends Controller
             ->pluck('students_count', 'category_id');
 
         $account = $request->user();
-        $referral = $account->role === 'admin' && filled($account->referral_code) ? [
+        $referral = in_array($account->role, ['admin', 'super_admin'], true) && filled($account->referral_code) ? [
             'serial_no' => $account->serial_no,
             'referral_url' => url('/register?ref='.rawurlencode($account->referral_code)),
         ] : null;
