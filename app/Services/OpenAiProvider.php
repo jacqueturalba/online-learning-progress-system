@@ -122,6 +122,7 @@ class OpenAiProvider implements AiProvider, SubtitleCueTranslationProvider
                 ->attach('file', $handle, basename($audioPath))
                 ->post($this->url($configuration, '/audio/transcriptions'), [
                     'model' => 'whisper-1',
+                    'language' => 'en',
                     'response_format' => 'verbose_json',
                     'timestamp_granularities[]' => 'word',
                 ]);

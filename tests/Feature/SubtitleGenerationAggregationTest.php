@@ -67,6 +67,20 @@ it('waits at the completion barrier until every registered chunk has succeeded, 
         ->and($generation->fresh()->status)->toBe('ready_for_review');
 });
 
+it('holds substantial Korean output back from review while allowing foreign names in English text', function () {
+    $korean = phase3bGeneration(1);
+    phase3bSucceed($korean, 1, phase3bWords(1, 0, [['안녕하세요', 1.0, 1.5], ['세계입니다', 1.6, 2.0]]));
+    expect(app(SubtitleGenerationAggregator::class)->coordinate($korean->uuid))->toBe('failed')
+        ->and($korean->fresh()->status)->toBe('failed')
+        ->and($korean->fresh()->error_code)->toBe('UnexpectedSubtitleLanguage')
+        ->and($korean->fresh()->aggregate_srt_reference)->toBeNull();
+
+    $english = phase3bGeneration(1);
+    phase3bSucceed($english, 1, phase3bWords(1, 0, [['Jesus', 1.0, 1.3], ['met', 1.4, 1.6], ['민수.', 1.7, 2.0]]));
+    expect(app(SubtitleGenerationAggregator::class)->coordinate($english->uuid))->toBe('ready')
+        ->and($english->fresh()->status)->toBe('ready_for_review');
+});
+
 it('does not finalize when a registered chunk record is missing', function () {
     $generation = phase3bGeneration(1);
     $generation->update(['expected_chunk_count' => 2]);

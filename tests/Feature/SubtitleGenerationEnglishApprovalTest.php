@@ -159,7 +159,7 @@ it('keeps approved versions downloadable after a newer generation starts', funct
     $approved = $this->actingAs(phase4Admin())->postJson('/api/admin/lessons/'.$lesson->id.'/subtitle-generations/'.$generation->uuid.'/approve', [
         'srt_text' => phase4Baseline(),
     ])->assertCreated();
-    app(SubtitleGenerationService::class)->start($lesson, SubtitleProcessingMethod::OPENAI_WHISPER1, hash('sha256', 'next-generation'));
+    app(SubtitleGenerationService::class)->start($lesson, SubtitleProcessingMethod::OPENAI_WHISPER1, hash('sha256', 'next-generation'), true);
 
     $this->get($approved->json('download_url'))->assertOk()->assertSee('Hello,');
     expect($generation->fresh()->status)->toBe('english_approved');

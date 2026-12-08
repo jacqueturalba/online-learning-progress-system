@@ -17,7 +17,7 @@ function whisper1PendingRequest(Response|Throwable $postResult, int $timeout, in
     $pending->shouldReceive('withHeaders')->once()->andReturnSelf();
     $pending->shouldReceive('attach')->once()->withArgs(fn ($name, $handle, $filename) => $name === 'file' && is_resource($handle) && str_ends_with($filename, '.mp3'))->andReturnSelf();
     $pending->shouldReceive('post')->once()->with('https://api.openai.com/v1/audio/transcriptions', [
-        'model' => 'whisper-1', 'response_format' => 'verbose_json', 'timestamp_granularities[]' => 'word',
+        'model' => 'whisper-1', 'language' => 'en', 'response_format' => 'verbose_json', 'timestamp_granularities[]' => 'word',
     ])->andReturnUsing(function () use ($postResult) {
         if ($postResult instanceof Throwable) throw $postResult;
         return $postResult;

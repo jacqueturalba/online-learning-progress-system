@@ -983,3 +983,6 @@ form.student-profile-edit input {
   .lesson-activity-panel > .student-realization-form { padding: 15px; }
 }
 .promotion-layer{position:fixed;inset:0;z-index:1000;overflow:auto;background:#f6fafb;padding:clamp(1rem,3vw,2.5rem)}.promotion-layer>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin:0 auto 1rem;background: #b9cbd3; padding: 20px; border-radius: 6px;}.promotion-layer>header h1{margin:.1rem 0}.promotion-layer>header a{display:inline-flex;align-items:center;padding:.65rem .9rem;border:1px solid #b9cbd3;border-radius:9px;background:#fff;color:#075c78;font-weight:650;text-decoration:none}.promotion-layer>header a:hover{background:#eef8fb}.promotion-layer>header a:focus-visible{outline:3px solid #05a1d855;outline-offset:2px}
+.generated-subtitles-button, .generated-subtitles-button:hover:not(:disabled) { background: #198754; color: #fff; }
+.subtitle-generation-spinner { display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.45em; vertical-align: -0.08em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: subtitle-generation-spin .7s linear infinite; }
+@keyframes subtitle-generation-spin { to { transform: rotate(360deg); } }
