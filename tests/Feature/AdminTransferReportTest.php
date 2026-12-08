@@ -128,7 +128,7 @@ it('applies category lesson date and pace filters to the eligible cohort', funct
 
     $response = $this->actingAs($admin)->getJson('/api/admin/reports?'.http_build_query([
         'report' => 'transfers', 'category_id' => $category->id, 'lesson_id' => $lesson->id,
-        'date_from' => $date, 'date_to' => $date, 'pace_group' => 'A',
+        'date_from' => $date, 'date_to' => $date, 'pace_group' => 'A', 'search' => 'FILTER-INCLUDED@EXAMPLE.TEST',
     ]))->assertOk();
 
     $response->assertJsonPath('transfer_summary.eligible_students', 1)

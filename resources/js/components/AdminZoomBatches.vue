@@ -102,18 +102,18 @@ function editSelected() {
 async function addStudent() {
   if (!batch.value || !selectedStudent.value) return;
   saving.value = true; error.value = '';
-  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students`, 'POST', { student_id: Number(selectedStudent.value) }); batch.value = data.batch; selectedStudent.value = ''; message.value = 'Student added to this batch.'; await loadBatches(); }
+  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students`, 'POST', { student_id: Number(selectedStudent.value) }); batch.value = data.batch; selectedStudent.value = ''; message.value = 'Student added to this batch.'; await load(); }
   catch (caught) { error.value = (caught as Error).message; }
   finally { saving.value = false; }
 }
 async function removeStudent(student: Student) {
   if (!batch.value || !student.membership_id) return;
-  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students/${student.membership_id}`, 'DELETE'); batch.value = data.batch; message.value = 'Student removed. Their registration history is preserved.'; await loadBatches(); }
+  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students/${student.membership_id}`, 'DELETE'); batch.value = data.batch; message.value = 'Student removed. Their registration history is preserved.'; await load(); }
   catch (caught) { error.value = (caught as Error).message; }
 }
 async function transferStudent(student: Student) {
   if (!batch.value || !student.membership_id || !transferTargets[student.id]) return;
-  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students/${student.membership_id}/transfer`, 'POST', { target_batch_id: Number(transferTargets[student.id]) }); batch.value = data.batch; message.value = 'Student transferred. Previous batch and meeting history is preserved.'; await loadBatches(); }
+  try { const data = await request(`/api/admin/zoom/batches/${batch.value.id}/students/${student.membership_id}/transfer`, 'POST', { target_batch_id: Number(transferTargets[student.id]) }); batch.value = data.batch; message.value = 'Student transferred. Previous batch and meeting history is preserved.'; await load(); }
   catch (caught) { error.value = (caught as Error).message; }
 }
 async function loadHosts() {

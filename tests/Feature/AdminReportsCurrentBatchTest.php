@@ -107,6 +107,18 @@ it('filters learning activity by its historical batch and reports current assign
         ->and($noBatch->json('rows.data.0.student_id'))->toBe($unassigned->id)
         ->and($noBatch->json('rows.data.0.activity_batch_id'))->toBeNull();
 
+    $noBatchRealizations = $this->getJson('/api/admin/reports?'.http_build_query([
+        'report' => 'realizations', 'batch_id' => 'none', 'pace_group' => 'B', 'search' => 'unassigned',
+    ]))->assertOk();
+    expect($noBatchRealizations->json('rows.total'))->toBe(1)
+        ->and($noBatchRealizations->json('rows.data.0.student_id'))->toBe($unassigned->id)
+        ->and($noBatchRealizations->json('rows.data.0.activity_batch_name'))->toBe('Unavailable');
+
+    $noBatchCsv = $this->get('/api/admin/reports?'.http_build_query([
+        'report' => 'realizations', 'format' => 'csv', 'batch_id' => 'none', 'pace_group' => 'B', 'search' => 'unassigned',
+    ]))->assertOk()->streamedContent();
+    expect($noBatchCsv)->toContain($unassigned->name)->not->toContain($assigned->name);
+
     $allBatches = $this->getJson('/api/admin/reports?'.http_build_query([
         'report' => 'student_completion', 'category_id' => $category->id,
     ]))->assertOk();
