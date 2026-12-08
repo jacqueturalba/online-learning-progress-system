@@ -49,4 +49,15 @@ it('exports all lesson history with grouped status and date columns', function (
         ->and($sheet)->toContain('s="6"')
         ->and($sheet)->toContain($pseudocode)
         ->and($styles)->toContain('mmm d, yyyy, h:mm AM/PM');
+
+    $csvResponse = $this->get('/api/admin/progress?format=csv')->assertOk()
+        ->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+    $csv = $csvResponse->streamedContent();
+    expect($csv)->toContain('Student ID')
+        ->and($csv)->toContain('Current batch')
+        ->and($csv)->toContain('Completed lesson')
+        ->and($csv)->toContain('Started lesson')
+        ->and($csv)->toContain('Not started lesson')
+        ->and($csv)->toContain('Complete')
+        ->and($csv)->toContain('45% watched');
 });

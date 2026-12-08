@@ -35,14 +35,14 @@ function currentBatchReportMembership(ZoomBatch $batch, User $student, string $s
     ]);
 }
 
-it('filters historical learning activity by current batch across report tabs and exports', function () {
+it('filters learning activity by its historical batch and reports current assignment separately', function () {
     $admin = currentBatchReportUser('admin', 'current-batch-report-admin@example.test');
     $assigned = currentBatchReportUser('student', 'current-batch-report-assigned@example.test');
     $unassigned = currentBatchReportUser('student', 'current-batch-report-unassigned@example.test');
     $assigned->update(['name' => 'Assigned Historical Learner']);
     $unassigned->update(['name' => 'Unassigned Historical Learner']);
     $batch = ZoomBatch::create(['name' => 'Current activity batch', 'status' => 'active']);
-    currentBatchReportMembership($batch, $assigned);
+    $membership = currentBatchReportMembership($batch, $assigned);
 
     $category = Category::create(['name' => 'Historical activity category', 'sort_order' => 1, 'is_active' => true]);
     $lesson = Lesson::create([
@@ -53,6 +53,7 @@ it('filters historical learning activity by current batch across report tabs and
         'is_published' => true,
     ]);
     $activityDate = now()->subDays(10);
+    $membership->update(['joined_at' => $activityDate->copy()->subDay()]);
 
     foreach ([$assigned, $unassigned] as $student) {
         StudentLessonProgress::create([
@@ -89,8 +90,10 @@ it('filters historical learning activity by current batch across report tabs and
         ]))->assertOk();
 
         expect($response->json('rows.total'))->toBe(1)
-            ->and($response->json('rows.data.0.batch_id'))->toBe($batch->id)
-            ->and($response->json('rows.data.0.batch_name'))->toBe($batch->name);
+            ->and($response->json('rows.data.0.activity_batch_id'))->toBe($batch->id)
+            ->and($response->json('rows.data.0.activity_batch_name'))->toBe($batch->name)
+            ->and($response->json('rows.data.0.current_batch_id'))->toBe($batch->id)
+            ->and($response->json('rows.data.0.current_batch_name'))->toBe($batch->name);
 
         if ($report !== 'lesson_completion') {
             expect($response->json('rows.data.0.student_id'))->toBe($assigned->id);
@@ -102,7 +105,7 @@ it('filters historical learning activity by current batch across report tabs and
     ]))->assertOk();
     expect($noBatch->json('rows.total'))->toBe(1)
         ->and($noBatch->json('rows.data.0.student_id'))->toBe($unassigned->id)
-        ->and($noBatch->json('rows.data.0.batch_id'))->toBeNull();
+        ->and($noBatch->json('rows.data.0.activity_batch_id'))->toBeNull();
 
     $allBatches = $this->getJson('/api/admin/reports?'.http_build_query([
         'report' => 'student_completion', 'category_id' => $category->id,
@@ -115,6 +118,14 @@ it('filters historical learning activity by current batch across report tabs and
     expect($excel->getContent())->toStartWith("PK\x03\x04")
         ->and($excel->getContent())->toContain($assigned->name)
         ->and($excel->getContent())->not->toContain($unassigned->name);
+    $csv = $this->get('/api/admin/reports?'.http_build_query([
+        'report' => 'student_completion', 'format' => 'csv', 'batch_id' => $batch->id, 'category_id' => $category->id,
+    ]))->assertOk();
+    $csvContent = $csv->streamedContent();
+    $this->assertStringContainsString('Current batch', $csvContent);
+    $this->assertStringContainsString('Activity batch', $csvContent);
+    $this->assertStringContainsString($batch->name, $csvContent);
+    $this->assertStringContainsString($assigned->name, $csvContent);
 });
 
 it('attributes activity to the latest active membership and does not duplicate rows', function () {
@@ -122,20 +133,24 @@ it('attributes activity to the latest active membership and does not duplicate r
     $student = currentBatchReportUser('student', 'latest-current-batch-student@example.test');
     $oldBatch = ZoomBatch::create(['name' => 'Earlier current batch', 'status' => 'active']);
     $newBatch = ZoomBatch::create(['name' => 'Latest current batch', 'status' => 'active']);
-    currentBatchReportMembership($oldBatch, $student);
-    currentBatchReportMembership($newBatch, $student);
+    $oldMembership = currentBatchReportMembership($oldBatch, $student, 'transferred');
+    $oldMembership->update(['joined_at' => now()->subDays(10), 'ended_at' => now()->subDays(2)]);
+    $newMembership = currentBatchReportMembership($newBatch, $student);
+    $newMembership->update(['joined_at' => now()->subDays(2)]);
 
     $category = Category::create(['name' => 'Transfer activity category', 'sort_order' => 1, 'is_active' => true]);
     $lesson = Lesson::create(['category_id' => $category->id, 'title' => 'One completion', 'sort_order' => 1, 'duration_seconds' => 90, 'is_published' => true]);
-    StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => now()->subDay()]);
+    StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => now()->subDays(5)]);
 
     $this->actingAs($admin)->getJson('/api/admin/reports?'.http_build_query([
-        'report' => 'student_completion', 'batch_id' => $newBatch->id,
+        'report' => 'student_completion', 'batch_id' => $oldBatch->id,
     ]))->assertOk()->assertJsonPath('rows.total', 1)
-        ->assertJsonPath('rows.data.0.batch_id', $newBatch->id)
-        ->assertJsonPath('rows.data.0.batch_name', $newBatch->name);
+        ->assertJsonPath('rows.data.0.activity_batch_id', $oldBatch->id)
+        ->assertJsonPath('rows.data.0.activity_batch_name', $oldBatch->name)
+        ->assertJsonPath('rows.data.0.current_batch_id', $newBatch->id)
+        ->assertJsonPath('rows.data.0.current_batch_name', $newBatch->name);
 
     $this->getJson('/api/admin/reports?'.http_build_query([
-        'report' => 'student_completion', 'batch_id' => $oldBatch->id,
+        'report' => 'student_completion', 'batch_id' => $newBatch->id,
     ]))->assertOk()->assertJsonPath('rows.total', 0);
 });

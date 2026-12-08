@@ -129,7 +129,7 @@ class LearningController extends Controller
 
     public function video(Request $request, Lesson $lesson)
     {
-        abort_unless($request->user()->role === 'student', 403);
+        abort_unless($request->user()->is_learner, 403);
         $this->assertOfficialPlayerRequest($request);
         $playbackToken = (string) $request->query('playback');
         $this->validPlaybackSession($request, $lesson, $playbackToken);
@@ -519,7 +519,7 @@ class LearningController extends Controller
 
     public function students()
     {
-        return response()->json(['students' => User::where('role', 'student')->select('id', 'name', 'email', 'created_at')->withCount(['lessonProgress as completed_lessons_count' => fn ($q) => $q->where('is_completed', true)])->orderBy('name')->paginate(25)]);
+        return response()->json(['students' => User::where('is_learner', true)->select('id', 'name', 'email', 'created_at')->withCount(['lessonProgress as completed_lessons_count' => fn ($q) => $q->where('is_completed', true)])->orderBy('name')->paginate(25)]);
     }
 
 

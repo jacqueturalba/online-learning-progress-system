@@ -16,7 +16,7 @@ async function download(format: 'csv' | 'xlsx') {
     const response = await fetch(`/api/admin/users/bulk/template?format=${format}`, { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Could not download the template.');
     const url = URL.createObjectURL(await response.blob()), anchor = document.createElement('a');
-    anchor.href = url; anchor.download = `bulk-users-template.${format}`; anchor.click(); URL.revokeObjectURL(url);
+    anchor.href = url; anchor.download = `bulk-users-template.${format}`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (e) { error.value = (e as Error).message; }
 }
 async function inspect() {

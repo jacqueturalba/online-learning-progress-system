@@ -4,8 +4,8 @@ import { ChevronDown, ChevronRight, Clock3, Search } from '@lucide/vue';
 const props = defineProps<{ memberMode?: boolean }>();
 
 type Choice = { id: number; name?: string; title?: string; category_id?: number; deleted_at?: string | null };
-type Realization = { id: number; lesson_id: number; lesson_title: string; category_name: string; realization: string; questions?: string|null; submitted_at: string };
-type RealizationStudent = { id: number; student_id: number; student_name: string; student_email: string; pseudocode: string; batch_id: number | null; batch_name: string; realization_count: number; realizations: Realization[] };
+type Realization = { id: number; lesson_id: number; lesson_title: string; category_name: string; realization: string; questions?: string|null; submitted_at: string; activity_batch_name?: string };
+type RealizationStudent = { id: number; student_id: number; student_name: string; student_email: string; pseudocode: string; current_batch_id: number | null; current_batch_name: string; activity_batch_id: number | null; activity_batch_name: string; realization_count: number; realizations: Realization[] };
 type LearningCategory = { id: number; name: string; completed_lessons: number; total_lessons: number; progress_percentage: number; lessons: { id: number; title: string; is_completed: boolean; progress_percentage: number; last_watched_at: string | null; realization?: string | null; questions?: string | null; realization_submitted_at?: string | null }[] };
 const rows = ref<RealizationStudent[]>([]), categories = ref<Choice[]>([]), lessons = ref<Choice[]>([]);
 const milestoneResponses = ref<any[]>([]);
@@ -34,12 +34,12 @@ async function load(targetPage = page.value) {
   } catch (caught) { error.value = (caught as Error).message; }
   finally { loading.value = false; }
 }
-async function downloadExcel() {
-  const params = new URLSearchParams({ format: 'xlsx' });
+async function downloadReport(format: 'xlsx' | 'csv') {
+  const params = new URLSearchParams({ format });
   if (student.value.trim()) params.set('student', student.value.trim()); if (categoryId.value) params.set('category_id', categoryId.value);
   if (lessonId.value) params.set('lesson_id', lessonId.value); if (batchId.value) params.set('batch_id', batchId.value);
   if (dateFrom.value) params.set('date_from', dateFrom.value); if (dateTo.value) params.set('date_to', dateTo.value);
-  try { const response = await fetch(`${props.memberMode ? '/api/member/realizations' : '/api/admin/realizations'}?${params}`, { credentials: 'same-origin', headers: { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } }); if (!response.ok) throw new Error('Realization report could not be downloaded.'); const link = document.createElement('a'); link.href = URL.createObjectURL(await response.blob()); link.download = 'realizations.xlsx'; link.click(); URL.revokeObjectURL(link.href); } catch (caught) { error.value = (caught as Error).message; }
+  try { const response = await fetch(`${props.memberMode ? '/api/member/realizations' : '/api/admin/realizations'}?${params}`, { credentials: 'same-origin', headers: { Accept: format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } }); if (!response.ok) throw new Error('Realization report could not be downloaded.'); const link = document.createElement('a'); link.href = URL.createObjectURL(await response.blob()); link.download = "realizations." + format; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); } catch (caught) { error.value = (caught as Error).message; }
 }
 function scheduleSearch() { if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(() => void load(1), 250); }
 function changeCategory() { lessonId.value = ''; void load(1); }
@@ -67,18 +67,18 @@ onMounted(() => { void load(1); if (!props.memberMode) void loadMilestoneRespons
         <label class="realization-search"><Search :size="17" /><input v-model="student" type="search" placeholder="Search student or pseudocode" aria-label="Search student" @input="scheduleSearch"></label>
         <label>Category<select v-model="categoryId" @change="changeCategory"><option value="">All categories</option><option v-for="item in categories" :key="item.id" :value="String(item.id)">{{ item.name }}{{ item.deleted_at ? ' (Archived)' : '' }}</option></select></label>
         <label>Lesson<select v-model="lessonId" :disabled="!categoryId" @change="load(1)"><option value="">All lessons</option><option v-for="item in lessons" :key="item.id" :value="String(item.id)">{{ item.title }}{{ item.deleted_at ? ' (Archived)' : '' }}</option></select></label>
-        <label>Batch<select v-model="batchId" @change="load(1)"><option value="">All batches</option><option value="none">No batch assigned</option><option v-for="batch in batches" :key="batch.id" :value="String(batch.id)">{{ batch.name }}{{ batch.deleted_at ? ' (Archived)' : '' }}</option></select></label>
+        <label>Activity batch<select v-model="batchId" @change="load(1)"><option value="">All batches</option><option value="none">No batch assigned</option><option v-for="batch in batches" :key="batch.id" :value="String(batch.id)">{{ batch.name }}{{ batch.deleted_at ? ' (Archived)' : '' }}</option></select></label>
         <label>From<input v-model="dateFrom" type="date" @change="load(1)"></label>
         <label>To<input v-model="dateTo" type="date" :min="dateFrom || undefined" @change="load(1)"></label>
-        <button class="secondary-button" @click="downloadExcel">Download Excel</button>
+        <button class="secondary-button" @click="downloadReport('xlsx')">Download Excel</button><button class="secondary-button" @click="downloadReport('csv')">Download CSV</button>
       </div>
       <div class="realization-summary"><h2>Student realizations</h2><span>{{ countLabel }} · Page {{ page }} of {{ lastPage }}</span></div>
       <p v-if="error" class="student-error" role="alert">{{ error }}</p>
       <div v-if="loading" class="category-empty-state">Loading realizations…</div>
       <div v-else-if="!rows.length" class="category-empty-state">No realizations match these filters.</div>
       <div v-else class="realization-table-wrap">
-        <table class="realization-table"><thead><tr><th>Student</th><th>Batch</th><th>Realizations</th><th>Learning Context</th></tr></thead>
-          <tbody><template v-for="item in rows" :key="item.student_id"><tr><td><strong>{{ item.student_name }}</strong><small>{{ item.pseudocode }} · {{ item.student_email }}</small></td><td>{{ item.batch_name || 'No batch assigned' }}</td><td>{{ item.realization_count }} {{ item.realization_count === 1 ? 'lesson submission' : 'lesson submissions' }}</td><td><button class="category-action" :aria-expanded="selectedId === item.student_id" @click="openContext(item)">{{ selectedId === item.student_id ? 'Close context' : 'View Realization' }} <ChevronDown v-if="selectedId === item.student_id" :size="14" /><ChevronRight v-else :size="14" /></button></td></tr>
+        <table class="realization-table"><thead><tr><th>Student</th><th>Current batch · latest activity batch</th><th>Realizations</th><th>Learning Context</th></tr></thead>
+          <tbody><template v-for="item in rows" :key="item.student_id"><tr><td><strong>{{ item.student_name }}</strong><small>{{ item.pseudocode }} · {{ item.student_email }}</small></td><td><b>{{ item.current_batch_name || 'No batch assigned' }}</b><small>Latest activity: {{ item.activity_batch_name || 'Unavailable' }}</small></td><td>{{ item.realization_count }} {{ item.realization_count === 1 ? 'lesson submission' : 'lesson submissions' }}</td><td><button class="category-action" :aria-expanded="selectedId === item.student_id" @click="openContext(item)">{{ selectedId === item.student_id ? 'Close context' : 'View Realization' }} <ChevronDown v-if="selectedId === item.student_id" :size="14" /><ChevronRight v-else :size="14" /></button></td></tr>
             <tr v-if="selectedId === item.student_id" class="realization-context-row"><td colspan="4"><div v-if="historyLoading" class="category-empty-state">Loading learning history…</div><p v-else-if="historyError" class="student-error" role="alert">{{ historyError }}</p><div v-else class="realization-context"><article v-for="category in history" :key="category.id"><div><b>{{ category.name }}</b><span>{{ category.completed_lessons }}/{{ category.total_lessons }} completed · {{ category.progress_percentage }}%</span></div><ul><li v-for="lesson in category.lessons" :key="lesson.id" class="realization-lesson"><div class="realization-lesson-heading"><span><strong>{{ lesson.title }}</strong><small>{{ lesson.is_completed ? 'Completed' : lesson.progress_percentage ? `${lesson.progress_percentage}% watched` : 'Not completed' }}</small></span><span class="realization-completion">{{ lesson.progress_percentage }}% complete</span></div><p v-if="lesson.realization" class="realization-text">{{ lesson.realization }}</p><div v-if="lesson.questions" class="student-question-response"><b>Question</b><p>{{ lesson.questions }}</p></div></li></ul></article></div></td></tr>
           </template></tbody>
         </table>

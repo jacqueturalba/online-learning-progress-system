@@ -90,13 +90,13 @@ class AdminZoomBatchController extends Controller
 
     public function students()
     {
-        return response()->json(['students' => User::query()->where('role', 'student')->where('is_active', true)
+        return response()->json(['students' => User::query()->where('is_learner', true)->where('is_active', true)
             ->orderBy('name')->get(['id', 'name', 'email', 'pseudocode'])]);
     }
 
     public function addStudent(Request $request, ZoomBatch $batch)
     {
-        $data = $request->validate(['student_id' => ['required', 'integer', Rule::exists('users', 'id')->where('role', 'student')->where('is_active', true)]]);
+        $data = $request->validate(['student_id' => ['required', 'integer', Rule::exists('users', 'id')->where('is_learner', true)->where('is_active', true)]]);
         $activeCount = $batch->memberships()->where('status', 'active')->count();
         abort_if($activeCount >= $batch->capacity, 422, 'This batch has reached its configured capacity. Increase the capacity before adding another student.');
 
@@ -224,13 +224,13 @@ class AdminZoomBatchController extends Controller
 
     public function registerStudents(Request $request, ZoomBatch $batch, ZoomApiService $zoom)
     {
-        $data = $request->validate(['student_ids' => ['required', 'array', 'min:1'], 'student_ids.*' => ['integer', 'distinct', Rule::exists('users', 'id')->where('role', 'student')]]);
+        $data = $request->validate(['student_ids' => ['required', 'array', 'min:1'], 'student_ids.*' => ['integer', 'distinct', Rule::exists('users', 'id')->where('is_learner', true)]]);
         $session = $batch->zoomSessions()->whereNotNull('zoom_meeting_id')->where('is_active', true)->latest('id')->first();
         abort_unless($session && in_array((int) $session->zoom_meeting_type, [2, 8], true) && $session->registration_type !== null, 422, 'Create a registration-enabled scheduled or fixed-time recurring meeting for this batch first.');
 
         $results = [];
         foreach ($data['student_ids'] as $studentId) {
-            $student = User::query()->where('role', 'student')->findOrFail($studentId);
+            $student = User::query()->where('is_learner', true)->findOrFail($studentId);
             $membership = $batch->memberships()->where('student_id', $student->id)->where('status', 'active')->first();
             if (! $membership) {
                 $results[] = ['student_id' => $student->id, 'status' => 'failed', 'message' => 'The student is not an active member of this batch.'];
@@ -357,14 +357,14 @@ class AdminZoomBatchController extends Controller
                             $matchMethod = 'registrant_id';
                         }
                         if (! $student && $pseudocode) {
-                            $student = User::query()->where('role', 'student')->whereRaw('UPPER(pseudocode) = ?', [mb_strtoupper($pseudocode)])->first();
+                            $student = User::query()->where('is_learner', true)->whereRaw('UPPER(pseudocode) = ?', [mb_strtoupper($pseudocode)])->first();
                             if ($student) $matchMethod = 'pseudocode';
                             $assignment ??= StudentZoomAssignment::query()->where('zoom_session_id', $session->id)->whereRaw('UPPER(pseudocode_snapshot) = ?', [mb_strtoupper($pseudocode)])->first();
                             if (! $student && $assignment?->student) { $student = $assignment->student; $matchMethod = 'pseudocode'; }
                         }
                         $email = mb_strtolower(trim((string) ($participant['user_email'] ?? $participant['email'] ?? '')));
                         if (! $student && $email !== '') {
-                            $emailMatches = User::query()->where('role', 'student')->whereRaw('LOWER(email) = ?', [$email])->limit(2)->get();
+                            $emailMatches = User::query()->where('is_learner', true)->whereRaw('LOWER(email) = ?', [$email])->limit(2)->get();
                             if ($emailMatches->count() === 1) { $student = $emailMatches->first(); $matchMethod = 'email'; }
                         }
                         $joinedAt = ! empty($participant['join_time']) ? Carbon::parse($participant['join_time']) : null;

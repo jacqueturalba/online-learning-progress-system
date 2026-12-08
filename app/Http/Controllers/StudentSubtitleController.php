@@ -93,7 +93,7 @@ class StudentSubtitleController extends Controller
 
     private function authorizeLesson(Request $request, Lesson $lesson): void
     {
-        abort_unless($request->user()?->role === 'student', 403);
+        abort_unless($request->user()?->is_learner, 403);
         abort_unless(StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id), 404);
     }
 

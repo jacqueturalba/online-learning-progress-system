@@ -28,13 +28,13 @@ class AdminEnrollmentController extends Controller
 
     public function show(User $student)
     {
-        abort_unless($student->role==='student',404);
+        abort_unless($student->is_learner,404);
         return response()->json(['forms'=>$student->enrollmentForms()->orderByDesc('revision')->get(), 'requirement'=>DB::table('student_enrollment_settings')->where('student_id',$student->id)->first(), 'student'=>['id'=>$student->id,'name'=>$student->name,'email'=>$student->email,'pseudocode'=>$student->pseudocode,'country'=>$student->country,'address'=>$student->address,'phone_country_code'=>$student->phone_country_code,'phone_number'=>$student->phone_number]]);
     }
 
     public function saveStudentSettings(Request $request, User $student)
     {
-        abort_unless($student->role==='student',404);
+        abort_unless($student->is_learner,404);
         $data=$request->validate(['enabled'=>['required','boolean'],'category_id'=>['nullable','integer','exists:categories,id'],'lesson_number'=>['required','integer','min:0','max:10000']]);
         if ($data['enabled'] && $data['lesson_number']>0) {
             $count=Category::find($data['category_id']??0)?->lessons()->where('is_published',true)->count()??0;
@@ -46,7 +46,7 @@ class AdminEnrollmentController extends Controller
 
     public function review(Request $request, User $student)
     {
-        abort_unless($student->role==='student',404);
+        abort_unless($student->is_learner,404);
         $data=$request->validate(['form_id'=>['required','integer','exists:student_enrollment_forms,id'],'decision'=>['required','in:approve,revision'],'reason'=>['required_if:decision,revision','nullable','string','max:2000']]);
         $form=$student->enrollmentForms()->findOrFail($data['form_id']);
         abort_unless($form->status==='submitted',422);
@@ -57,7 +57,7 @@ class AdminEnrollmentController extends Controller
     private function selected(Request $request)
     {
         $data=$request->validate(['student_ids'=>['required','array','min:1','max:500'],'student_ids.*'=>['required','integer','distinct','exists:users,id']]);
-        $query=User::query()->where('role','student')->whereIn('id',$data['student_ids']);
+        $query=User::query()->where('is_learner',true)->whereIn('id',$data['student_ids']);
         abort_unless($query->count()===count($data['student_ids']),422,'Select valid student accounts only.');
         return $query->with(['paceGroup','enrollmentForms'=>fn($q)=>$q->orderByDesc('revision')])->orderBy('name')->get();
     }

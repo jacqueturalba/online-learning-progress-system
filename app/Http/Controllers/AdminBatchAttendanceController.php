@@ -34,7 +34,7 @@ class AdminBatchAttendanceController extends Controller
 
     public function index(Request $request, ReportXlsxExporter $exporter)
     {
-        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'date_from' => ['nullable','date_format:Y-m-d'], 'date_to' => ['nullable','date_format:Y-m-d'], 'page' => ['nullable','integer','min:1'], 'per_page' => ['nullable','integer',\Illuminate\Validation\Rule::in([25,50,100,500])], 'format' => ['nullable','in:xlsx']]);
+        $filters = $request->validate(['batch_id' => ['nullable','integer','exists:zoom_batches,id'], 'date_from' => ['nullable','date_format:Y-m-d'], 'date_to' => ['nullable','date_format:Y-m-d'], 'page' => ['nullable','integer','min:1'], 'per_page' => ['nullable','integer',\Illuminate\Validation\Rule::in([25,50,100,500])], 'format' => ['nullable','in:xlsx,csv']]);
         $batches = ZoomBatch::withTrashed()->withCount(['memberships as student_count'])->orderBy('name')->get(['id','name','status','deleted_at','start_date','end_date']);
         $settings = ZoomAttendanceSetting::query()->first() ?? ZoomAttendanceSetting::query()->create([]);
         $batch = isset($filters['batch_id']) ? ZoomBatch::withTrashed()->findOrFail($filters['batch_id']) : null;
@@ -86,7 +86,7 @@ class AdminBatchAttendanceController extends Controller
                 ...$attendance];
         })->values();
 
-        if (($filters['format'] ?? null) === 'xlsx') {
+        if (in_array(($filters['format'] ?? null), ['xlsx', 'csv'], true)) {
             abort_unless($batch, 422, 'Select a batch before exporting.');
             $columns = [
                 ['key' => 'batch_no', 'label' => 'Batch No.'], ['key' => 'id_no', 'label' => 'ID No.'], ['key' => 'student_name', 'label' => 'Name'],
@@ -95,6 +95,7 @@ class AdminBatchAttendanceController extends Controller
             foreach ($meetingColumns as $column) $columns[] = ['key' => 'occurrence_'.$column['id'], 'label' => $column['started_at'] ? $column['started_at']->format('Y-m-d H:i') : 'Occurrence'];
             $summary = [];
             foreach ($meetingColumns as $column) foreach ($column['summary'] as $code => $count) $summary[''.$column['started_at'].' · '.$code] = $count;
+            if ($filters['format'] === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('batch-meeting-attendance.csv', $columns, $rows);
             return $exporter->download('batch-meeting-attendance.xlsx', 'Batch Meeting Attendance', $columns, $rows, ['Batch' => $batch->name, 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
         }
 

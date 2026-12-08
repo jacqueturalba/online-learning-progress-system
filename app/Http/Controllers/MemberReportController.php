@@ -34,7 +34,7 @@ class MemberReportController extends Controller
             ->leftJoin('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
             ->leftJoinSub($completion, 'cc', fn ($join) => $join->on('cc.student_id', '=', 'scp.student_id')->on('cc.category_id', '=', 'scp.category_id'))
             ->leftJoinSub($lessonTotals, 'lt', 'lt.category_id', '=', 'scp.category_id')
-            ->where('u.role', 'student')->where('u.referred_by_member_id', $memberId);
+            ->where('u.is_learner', true)->where('u.referred_by_member_id', $memberId);
         CurrentBatchScope::join($query, 'scp.student_id');
         if (! empty($filters['category_id'])) $query->where('scp.category_id', (int) $filters['category_id']);
         if (! empty($filters['date_from'])) $query->where('scp.started_at', '>=', $filters['date_from'].' 00:00:00');
@@ -46,7 +46,7 @@ class MemberReportController extends Controller
             ->selectRaw('COALESCE(cc.completed_lessons, 0) as completed_lessons')->selectRaw('COALESCE(lt.total_lessons, 0) as total_lessons')
             ->selectRaw('CASE WHEN COALESCE(lt.total_lessons, 0) = 0 THEN 0 ELSE ROUND(COALESCE(cc.completed_lessons, 0) * 100.0 / lt.total_lessons, 1) END as progress_percentage')
             ->addSelect('cc.last_activity');
-        $studentIds = DB::table('users')->where('role', 'student')->where('referred_by_member_id', $memberId)->select('id');
+        $studentIds = DB::table('users')->where('is_learner', true)->where('referred_by_member_id', $memberId)->select('id');
         $categoryIds = DB::table('student_category_progress')->whereIn('student_id', $studentIds)->select('category_id')->distinct();
         $categories = Category::withTrashed()->whereIn('id', $categoryIds)->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'deleted_at']);
         $batches = ZoomBatch::withTrashed()->whereIn('id', DB::table('zoom_batch_memberships')->whereIn('student_id', $studentIds)->select('zoom_batch_id'))->orderBy('name')->get(['id', 'name', 'deleted_at']);

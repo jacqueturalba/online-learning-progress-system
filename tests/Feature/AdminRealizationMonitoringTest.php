@@ -184,15 +184,24 @@ it('attributes realizations to the historical batch and exports all filtered row
     $record = StudentRealization::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'realization' => 'Historical submission content.', 'submitted_at' => now()->subDays(5)]);
 
     $this->actingAs($admin)->getJson('/api/admin/realizations')
-        ->assertOk()->assertJsonPath('realizations.data.0.batch_id', $oldBatch->id)
-        ->assertJsonPath('realizations.data.0.batch_name', $oldBatch->name);
+        ->assertOk()->assertJsonPath('realizations.data.0.current_batch_id', $newBatch->id)
+        ->assertJsonPath('realizations.data.0.current_batch_name', $newBatch->name)
+        ->assertJsonPath('realizations.data.0.activity_batch_id', $oldBatch->id)
+        ->assertJsonPath('realizations.data.0.activity_batch_name', $oldBatch->name);
 
     $response = $this->actingAs($admin)->get('/api/admin/realizations?format=xlsx&batch_id='.$oldBatch->id);
     $response->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect($response->getContent())->toStartWith("PK\x03\x04")
         ->and($response->getContent())->toContain('Historical submission content.')
         ->and($response->getContent())->toContain($oldBatch->name)
-        ->and($response->getContent())->not->toContain($newBatch->name);
+        ->and($response->getContent())->toContain($newBatch->name);
+    $csv = $this->actingAs($admin)->get('/api/admin/realizations?format=csv&batch_id='.$oldBatch->id);
+    $csv->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+    $csvContent = $csv->streamedContent();
+    $this->assertStringContainsString('Current batch', $csvContent);
+    $this->assertStringContainsString('Activity batch', $csvContent);
+    $this->assertStringContainsString($oldBatch->name, $csvContent);
+    $this->assertStringContainsString($newBatch->name, $csvContent);
     expect(StudentRealization::find($record->id))->not->toBeNull();
 });
 

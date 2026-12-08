@@ -7,7 +7,7 @@ use App\Models\Lesson;
 use App\Models\PaceGroup;
 use App\Models\User;
 use App\Support\TransferEligibility;
-use App\Support\HistoricalBatchScope;
+use App\Support\CurrentBatchScope;
 use App\Models\ZoomBatch;
 use App\Services\ReportXlsxExporter;
 use Carbon\Carbon;
@@ -31,7 +31,7 @@ class AdminProgressController extends Controller
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
-            'format' => ['nullable', 'in:xlsx'],
+            'format' => ['nullable', 'in:xlsx,csv'],
         ]);
         if (!empty($filters['date_from']) && !empty($filters['date_to']) && $filters['date_to'] < $filters['date_from']) {
             throw ValidationException::withMessages(['date_to' => 'The end date must be on or after the start date.']);
@@ -43,7 +43,7 @@ class AdminProgressController extends Controller
             ->selectRaw('COUNT(DISTINCT CASE WHEN p.is_completed = 1 THEN p.lesson_id END) as lessons_completed')
             ->groupBy('p.student_id', 'report_batch_membership.zoom_batch_id', 'report_batch.name');
 
-        $students = User::query()->where('users.role', 'student')
+        $students = User::query()->where('users.is_learner', true)
             ->leftJoin('pace_groups', 'pace_groups.code', '=', 'users.pace_group')
             ->leftJoinSub($summary, 'learning_summary', 'users.id', '=', 'learning_summary.student_id')
             ->leftJoin('zoom_batch_memberships as active_batch_membership', fn ($join) => $join->on('active_batch_membership.student_id', '=', 'users.id')->where('active_batch_membership.status', 'active'))
@@ -69,7 +69,7 @@ class AdminProgressController extends Controller
             ))
             ->orderBy('users.name')->orderBy('users.id')->orderBy('learning_summary.batch_id');
 
-        if (($filters['format'] ?? null) === 'xlsx') {
+        if (in_array(($filters['format'] ?? null), ['xlsx', 'csv'], true)) {
             $studentsForExport = $students->get();
             $studentIds = $studentsForExport->pluck('id')->unique()->values();
             $lessons = Lesson::withTrashed()->with('category:id,name')
@@ -82,7 +82,7 @@ class AdminProgressController extends Controller
             $columns = [
                 ['key' => 'student_id', 'label' => 'Student ID', 'type' => 'number', 'width' => 12],
                 ['key' => 'name', 'label' => 'Student', 'width' => 26], ['key' => 'email', 'label' => 'Email', 'width' => 30],
-                ['key' => 'pseudocode', 'label' => 'Pseudocode', 'width' => 20], ['key' => 'batch_name', 'label' => 'Batch', 'width' => 22],
+                ['key' => 'pseudocode', 'label' => 'Pseudocode', 'width' => 20], ['key' => 'batch_name', 'label' => 'Current batch', 'width' => 22],
                 ['key' => 'batch_id', 'label' => 'Batch ID', 'type' => 'number', 'width' => 12],
                 ['key' => 'pace_group', 'label' => 'Pace group', 'width' => 14], ['key' => 'lessons_started', 'label' => 'Started', 'type' => 'number', 'width' => 11],
                 ['key' => 'lessons_completed', 'label' => 'Completed', 'type' => 'number', 'width' => 12],
@@ -111,6 +111,7 @@ class AdminProgressController extends Controller
                 }
                 return $row;
             });
+            if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('student-progress.csv', $columns, $exportRows);
             return app(ReportXlsxExporter::class)->download('student-progress.xlsx', 'Student Progress', $columns,
                 $exportRows, ['Student' => $filters['student'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All']);
         }
@@ -154,8 +155,8 @@ class AdminProgressController extends Controller
             ->when($filters['lesson_id'] ?? null, fn ($query, $id) => $query->where('l.id', $id))
             ->when($filters['date_from'] ?? null, fn ($query, $date) => $query->where('p.last_watched_at', '>=', $date.' 00:00:00'))
             ->when($filters['date_to'] ?? null, fn ($query, $date) => $query->where('p.last_watched_at', '<', Carbon::parse($date)->addDay()->startOfDay()));
-        HistoricalBatchScope::join($query, 'p.student_id', 'COALESCE(p.last_watched_at, p.started_at)');
-        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        CurrentBatchScope::join($query, 'p.student_id');
+        CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
         return $query;
     }
 

@@ -36,9 +36,9 @@ class AdminInsightsData
 
     private function studentProgress(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $students = DB::table('users as u')->where('u.role', 'student');
+        $students = DB::table('users as u')->where('u.is_learner', true);
         $progress = DB::table('student_lesson_progress as p')
-            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.role', 'student');
+            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.is_learner', true);
 
         return [
             'student_count' => (clone $students)->count(),
@@ -53,7 +53,7 @@ class AdminInsightsData
                 ->leftJoin('lessons as l', 'l.category_id', '=', 'c.id')
                 ->leftJoin('student_lesson_progress as p', 'p.lesson_id', '=', 'l.id')
                 ->leftJoin('users as u', function ($join): void {
-                    $join->on('u.id', '=', 'p.student_id')->where('u.role', '=', 'student');
+                    $join->on('u.id', '=', 'p.student_id')->where('u.is_learner', '=', true);
                 })
                 ->groupBy('c.id', 'c.name', 'c.sort_order')
                 ->orderBy('c.sort_order')->orderBy('c.id')
@@ -82,7 +82,7 @@ class AdminInsightsData
                     ->whereBetween('p.completed_at', [$from->startOfDay(), $to->endOfDay()]);
             })
             ->leftJoin('users as u', function ($join): void {
-                $join->on('u.id', '=', 'p.student_id')->where('u.role', '=', 'student');
+                $join->on('u.id', '=', 'p.student_id')->where('u.is_learner', '=', true);
             })
             ->groupBy('c.id', 'c.name', 'c.sort_order', 'l.id', 'l.title', 'l.sort_order', 'l.is_published')
             ->orderBy('c.sort_order')->orderBy('c.id')->orderBy('l.sort_order')->orderBy('l.id')
@@ -108,7 +108,7 @@ class AdminInsightsData
             })
             ->leftJoin('student_category_progress as scp', 'scp.category_id', '=', 'c.id')
             ->leftJoin('users as u', function ($join): void {
-                $join->on('u.id', '=', 'scp.student_id')->where('u.role', '=', 'student');
+                $join->on('u.id', '=', 'scp.student_id')->where('u.is_learner', '=', true);
             })
             ->groupBy('c.id', 'c.name', 'c.is_active', 'c.deleted_at', 'c.sort_order')
             ->orderBy('c.sort_order')->orderBy('c.id')
@@ -130,7 +130,7 @@ class AdminInsightsData
     private function transferAnalysis(CarbonImmutable $from, CarbonImmutable $to): array
     {
         $eligible = DB::table('student_category_progress as scp')
-            ->join('users as u', 'u.id', '=', 'scp.student_id')->where('u.role', 'student')
+            ->join('users as u', 'u.id', '=', 'scp.student_id')->where('u.is_learner', true)
             ->whereBetween('scp.completed_at', [$from->startOfDay(), $to->endOfDay()])
             ->whereExists(TransferEligibility::eligibleCategoriesFor('u.id')
                 ->whereColumn('eligible_categories.id', 'scp.category_id'));
@@ -164,19 +164,19 @@ class AdminInsightsData
 
         $activeWeekExpression = $this->weekStartExpression('p.last_watched_at');
         $this->addWeeklyCounts($weeks, DB::table('student_lesson_progress as p')
-            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.role', 'student')
+            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.is_learner', true)
             ->whereBetween('p.last_watched_at', [$from->startOfDay(), $to->endOfDay()])
             ->whereNotNull('p.last_watched_at')->selectRaw("{$activeWeekExpression} as week_start")
             ->selectRaw('COUNT(DISTINCT p.student_id) as amount')->groupBy('week_start')->get(), 'active_students');
         $completionWeekExpression = $this->weekStartExpression('p.completed_at');
         $this->addWeeklyCounts($weeks, DB::table('student_lesson_progress as p')
-            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.role', 'student')
+            ->join('users as u', 'u.id', '=', 'p.student_id')->where('u.is_learner', true)
             ->where('p.is_completed', true)->whereBetween('p.completed_at', [$from->startOfDay(), $to->endOfDay()])
             ->selectRaw("{$completionWeekExpression} as week_start")->selectRaw('COUNT(*) as amount')
             ->groupBy('week_start')->get(), 'lessons_completed');
         $realizationWeekExpression = $this->weekStartExpression('r.submitted_at');
         $this->addWeeklyCounts($weeks, DB::table('student_realizations as r')
-            ->join('users as u', 'u.id', '=', 'r.student_id')->where('u.role', 'student')
+            ->join('users as u', 'u.id', '=', 'r.student_id')->where('u.is_learner', true)
             ->whereBetween('r.submitted_at', [$from->startOfDay(), $to->endOfDay()])
             ->selectRaw("{$realizationWeekExpression} as week_start")->selectRaw('COUNT(*) as amount')
             ->groupBy('week_start')->get(), 'realizations_submitted');
@@ -207,7 +207,7 @@ class AdminInsightsData
         $weekStart = now()->startOfWeek();
         return DB::table('pace_groups as pg')
             ->leftJoin('users as u', function ($join): void {
-                $join->on('u.pace_group', '=', 'pg.code')->where('u.role', '=', 'student');
+                $join->on('u.pace_group', '=', 'pg.code')->where('u.is_learner', '=', true);
             })
             ->groupBy('pg.code', 'pg.weekly_target')->orderBy('pg.code')
             ->select(['pg.code as pace_group', 'pg.weekly_target'])
@@ -216,7 +216,7 @@ class AdminInsightsData
             ->selectRaw('COUNT(DISTINCT CASE WHEN pg.weekly_target > 0 AND weekly_counts.completed_count >= pg.weekly_target THEN u.id END) as students_meeting_weekly_target')
             ->leftJoinSub(DB::table('student_lesson_progress as weekly')
                 ->join('users as weekly_users', 'weekly_users.id', '=', 'weekly.student_id')
-                ->where('weekly_users.role', 'student')->where('weekly.is_completed', true)
+                ->where('weekly_users.is_learner', true)->where('weekly.is_completed', true)
                 ->where('weekly.completed_at', '>=', $weekStart)->where('weekly.completed_at', '<=', now())
                 ->groupBy('weekly.student_id')->select('weekly.student_id')->selectRaw('COUNT(*) as completed_count'),
                 'weekly_counts', 'weekly_counts.student_id', '=', 'u.id')
@@ -237,7 +237,7 @@ class AdminInsightsData
     private function realizationActivity(CarbonImmutable $from, CarbonImmutable $to): array
     {
         $base = DB::table('student_realizations as r')
-            ->join('users as u', 'u.id', '=', 'r.student_id')->where('u.role', 'student')
+            ->join('users as u', 'u.id', '=', 'r.student_id')->where('u.is_learner', true)
             ->join('lessons as l', 'l.id', '=', 'r.lesson_id')
             ->join('categories as c', 'c.id', '=', 'l.category_id')
             ->whereBetween('r.submitted_at', [$from->startOfDay(), $to->endOfDay()]);

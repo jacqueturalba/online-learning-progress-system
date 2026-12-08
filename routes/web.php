@@ -15,8 +15,14 @@ Route::get('/register', function (Illuminate\Http\Request $request) {
         if ($referrer) $request->session()->put('registration_referrer_id', $referrer->id);
         else $request->session()->forget('registration_referrer_id');
     }
+    $campaignCode = $request->query('campaign');
+    if (is_string($campaignCode) && $campaignCode !== '' && ! $request->session()->has('registration_campaign_id')) {
+        $campaign = App\Models\PromotionalCampaign::query()->where('referral_code', $campaignCode)->where('is_active', true)->first();
+        if ($campaign) $request->session()->put('registration_campaign_id', $campaign->id);
+    }
     return view('app');
 })->name('register');
+Route::get('/promotion', fn () => view('app'))->middleware(['auth', App\Http\Middleware\EnsurePromotionAccess::class])->name('promotion.workspace');
 Route::get('/reset-password/{token}', fn () => view('app'))->middleware('guest')->name('password.reset');
 Route::get('/change-password', fn () => view('app'))->middleware('auth')->name('password.required-change');
 Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
@@ -104,6 +110,8 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::put('/students/{student}/referrer', [App\Http\Controllers\AdminReferralController::class, 'assign'])->whereNumber('student');
     Route::put('/students/referrers/bulk', [App\Http\Controllers\AdminReferralController::class, 'bulkAssign']);
     Route::get('/accounts', [App\Http\Controllers\AdminReferralController::class, 'accounts']);
+    Route::patch('/accounts/{account}/promotion-access', [App\Http\Controllers\AdminReferralController::class, 'setPromotionAccess'])->whereNumber('account');
+    Route::patch('/accounts/{account}/role', [App\Http\Controllers\AdminReferralController::class, 'changeRole'])->whereNumber('account');
     Route::post('/accounts/{account}/password/reset', [App\Http\Controllers\AdminReferralController::class, 'resetAccountPassword'])->whereNumber('account');
     Route::get('/referral-report', [App\Http\Controllers\AdminReferralController::class, 'report']);
     Route::get('/users/bulk/template', [App\Http\Controllers\AdminBulkUserController::class, 'template']);
@@ -140,6 +148,10 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::get('/progress', App\Http\Controllers\AdminProgressController::class);
     Route::get('/realizations', App\Http\Controllers\AdminRealizationController::class);
     Route::get('/reports', App\Http\Controllers\AdminReportController::class);
+    Route::get('/promotion/campaigns', [App\Http\Controllers\PromotionalCampaignController::class, 'index']);
+    Route::post('/promotion/campaigns', [App\Http\Controllers\PromotionalCampaignController::class, 'store']);
+    Route::patch('/promotion/campaigns/{campaign}/status', [App\Http\Controllers\PromotionalCampaignController::class, 'status'])->whereNumber('campaign');
+    Route::get('/promotion/campaigns/{campaign}/registrations', [App\Http\Controllers\PromotionalCampaignController::class, 'registrations'])->whereNumber('campaign');
     Route::get('/insights/data', App\Http\Controllers\AdminInsightsController::class);
     Route::post('/transfers', [App\Http\Controllers\AdminTransferAnalysisController::class, 'store']);
     Route::get('/batch-attendance', [App\Http\Controllers\AdminBatchAttendanceController::class, 'index']);
@@ -171,9 +183,16 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::apiResource('lessons', App\Http\Controllers\AdminLessonController::class)->only(['index', 'store', 'update', 'destroy']);
 });
 
+Route::prefix('/api/promotion')->middleware(['auth', App\Http\Middleware\EnsurePromotionAccess::class])->group(function (): void {
+    Route::get('/campaigns', [App\Http\Controllers\PromotionalCampaignController::class, 'index']);
+    Route::post('/campaigns', [App\Http\Controllers\PromotionalCampaignController::class, 'store']);
+    Route::patch('/campaigns/{campaign}/status', [App\Http\Controllers\PromotionalCampaignController::class, 'status'])->whereNumber('campaign');
+    Route::get('/campaigns/{campaign}/registrations', [App\Http\Controllers\PromotionalCampaignController::class, 'registrations'])->whereNumber('campaign');
+});
+
 Route::prefix('/member')->middleware(['auth', 'role:member'])->group(function (): void {
     Route::get('/{section?}', fn () => view('app'))
-        ->whereIn('section', ['dashboard', 'realizations', 'reports', 'student-view'])
+        ->whereIn('section', ['dashboard', 'realizations', 'reports', 'student-view', 'learning'])
         ->name('member.section');
 });
 Route::prefix('/api/member')->middleware(['auth', 'role:member'])->group(function (): void {

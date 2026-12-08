@@ -11,7 +11,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Services\ReportXlsxExporter;
-use App\Support\CurrentBatchScope;
+use App\Support\HistoricalBatchScope;
 use Illuminate\Validation\ValidationException;
 
 class AdminReportController extends Controller
@@ -30,7 +30,7 @@ class AdminReportController extends Controller
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', \Illuminate\Validation\Rule::in([25, 50, 100, 500])],
-            'format' => ['nullable', 'in:xlsx'],
+            'format' => ['nullable', 'in:xlsx,csv'],
             'status' => ['nullable', 'in:all,matched,unmatched'],
         ]);
 
@@ -45,6 +45,7 @@ class AdminReportController extends Controller
 
         if ($filters['report'] === 'meeting_attendance') {
             $attendance = $this->meetingAttendance($filters);
+            if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('meeting-attendance.csv', $this->attendanceColumns(), $attendance['rows']);
             if (($filters['format'] ?? null) === 'xlsx') {
                 $summary = [
                     'Meeting occurrences' => $attendance['occurrence_count'],
@@ -80,11 +81,13 @@ class AdminReportController extends Controller
         if ($filters['report'] === 'members') {
             $members = DB::table('users')->where('role', 'member')->orderBy('name')->orderBy('id')
                 ->select(['id', 'name', 'email', 'serial_no', 'created_at'])
-                ->selectSub(DB::table('users as students')->selectRaw('COUNT(*)')->whereColumn('students.referred_by_member_id', 'users.id')->where('students.role', 'student'), 'invited_students');
-            if (($filters['format'] ?? null) === 'xlsx') return app(ReportXlsxExporter::class)->download('members.xlsx', 'Members', [
+                ->selectSub(DB::table('users as students')->selectRaw('COUNT(*)')->whereColumn('students.referred_by_member_id', 'users.id')->where('students.is_learner', true), 'invited_students');
+            $memberColumns = [
                 ['key' => 'name', 'label' => 'Member'], ['key' => 'email', 'label' => 'Email'], ['key' => 'serial_no', 'label' => 'Member serial'],
                 ['key' => 'invited_students', 'label' => 'Invited students', 'type' => 'number'], ['key' => 'created_at', 'label' => 'Created', 'type' => 'date'],
-            ], $members->get());
+            ];
+            if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('members.csv', $memberColumns, $members->get());
+            if (($filters['format'] ?? null) === 'xlsx') return app(ReportXlsxExporter::class)->download('members.xlsx', 'Members', $memberColumns, $members->get());
             return response()->json(['report' => 'members', 'rows' => $members->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(), 'filters' => ['categories' => [], 'batches' => [], 'lessons' => [], 'meetings' => [], 'pace_groups' => []]]);
         }
 
@@ -96,6 +99,7 @@ class AdminReportController extends Controller
             default => abort(404),
         };
 
+        if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download($filters['report'].'.csv', $this->columnsFor($filters['report']), $query->get());
         if (($filters['format'] ?? null) === 'xlsx') {
             return app(ReportXlsxExporter::class)->download($filters['report'].'.xlsx', $this->reportTitle($filters['report']), $this->columnsFor($filters['report']), $query->get(), $this->reportFilterLabels($filters));
         }
@@ -114,16 +118,17 @@ class AdminReportController extends Controller
             ->join('lessons as l', 'l.id', '=', 'p.lesson_id')
             ->join('categories as c', 'c.id', '=', 'l.category_id')
             ->join('users as u', 'u.id', '=', 'p.student_id')
-            ->where('u.role', 'student')->where('p.is_completed', true)->whereNotNull('p.completed_at');
-        CurrentBatchScope::join($query, 'p.student_id');
+            ->where('u.is_learner', true)->where('p.is_completed', true)->whereNotNull('p.completed_at');
+        HistoricalBatchScope::join($query, 'p.student_id', 'p.completed_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
-        CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
+        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
 
         return $query->groupBy('l.id', 'l.title', 'l.sort_order', 'l.category_id', 'c.name', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
             ->orderBy('c.name')->orderBy('l.sort_order')->orderBy('l.id')
             ->select(['l.id as lesson_id', 'l.title as lesson_title', 'l.category_id', 'c.name as category_name'])
-            ->addSelect('report_batch_membership.zoom_batch_id as batch_id')->selectRaw("COALESCE(report_batch.name, 'No batch assigned') as batch_name")
+            ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
+            ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->selectRaw('COUNT(DISTINCT p.student_id) as completed_students')
             ->selectRaw('MAX(p.completed_at) as latest_completion')
             ->orderBy('report_batch.name');
@@ -135,16 +140,17 @@ class AdminReportController extends Controller
             ->join('lessons as l', 'l.id', '=', 'p.lesson_id')
             ->join('users as u', 'u.id', '=', 'p.student_id')
             ->leftJoin('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
-            ->where('u.role', 'student')->where('p.is_completed', true)->whereNotNull('p.completed_at');
-        CurrentBatchScope::join($query, 'p.student_id');
+            ->where('u.is_learner', true)->where('p.is_completed', true)->whereNotNull('p.completed_at');
+        HistoricalBatchScope::join($query, 'p.student_id', 'p.completed_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
-        CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
+        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
 
         return $query->groupBy('u.id', 'u.name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
             ->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
             ->select(['u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target'])
-            ->addSelect('report_batch_membership.zoom_batch_id as batch_id')->selectRaw("COALESCE(report_batch.name, 'No batch assigned') as batch_name")
+            ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
+            ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->selectRaw('COUNT(DISTINCT p.lesson_id) as completed_lessons')
             ->selectRaw('MAX(p.completed_at) as last_completion')
             ;
@@ -168,15 +174,16 @@ class AdminReportController extends Controller
                 $join->on('cc.student_id', '=', 'scp.student_id')->on('cc.category_id', '=', 'scp.category_id');
             })
             ->leftJoinSub(DB::table('lessons')->where('is_published', true)->select('category_id')->selectRaw('COUNT(*) as total_lessons')->groupBy('category_id'), 'lt', 'lt.category_id', '=', 'scp.category_id')
-            ->where('u.role', 'student');
-        CurrentBatchScope::join($query, 'scp.student_id');
+            ->where('u.is_learner', true);
+        HistoricalBatchScope::join($query, 'scp.student_id', 'scp.started_at');
         $this->applyCategory($query, $filters, 'scp.category_id');
         $this->applyDates($query, $filters, 'scp.started_at');
-        CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
+        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
 
         return $query->orderBy('c.sort_order')->orderBy('c.id')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
             ->select(['scp.id', 'u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'c.name as category_name'])
-            ->addSelect('report_batch_membership.zoom_batch_id as batch_id')->selectRaw("COALESCE(report_batch.name, 'No batch assigned') as batch_name")
+            ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
+            ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->selectRaw('COALESCE(cc.completed_lessons, 0) as completed_lessons')
             ->selectRaw('COALESCE(lt.total_lessons, 0) as total_lessons')
             ->selectRaw('CASE WHEN COALESCE(lt.total_lessons, 0) = 0 THEN 0 ELSE ROUND(COALESCE(cc.completed_lessons, 0) * 100.0 / lt.total_lessons, 1) END as progress_percentage')
@@ -190,16 +197,17 @@ class AdminReportController extends Controller
             ->join('users as u', 'u.id', '=', 'r.student_id')
             ->join('lessons as l', 'l.id', '=', 'r.lesson_id')
             ->join('categories as c', 'c.id', '=', 'l.category_id')
-            ->where('u.role', 'student');
-        CurrentBatchScope::join($query, 'r.student_id');
+            ->where('u.is_learner', true);
+        HistoricalBatchScope::join($query, 'r.student_id', 'r.submitted_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'r.submitted_at');
-        CurrentBatchScope::filter($query, $filters['batch_id'] ?? null);
+        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
 
         return $query->groupBy('c.id', 'c.name', 'l.id', 'l.title', 'u.id', 'u.name', 'u.pseudocode', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
             ->orderBy('c.name')->orderBy('l.title')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
             ->select(['c.id as category_id', 'c.name as category_name', 'l.id as lesson_id', 'l.title as lesson_title', 'u.id as student_id', 'u.name as student_name', 'u.pseudocode'])
-            ->addSelect('report_batch_membership.zoom_batch_id as batch_id')->selectRaw("COALESCE(report_batch.name, 'No batch assigned') as batch_name")
+            ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
+            ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->selectRaw('COUNT(r.id) as realization_count')
             ->selectRaw('MAX(r.submitted_at) as latest_submission')
             ;
@@ -253,7 +261,9 @@ class AdminReportController extends Controller
                 'ar.participant_name', 'ar.participant_email', 'ar.joined_at', 'ar.left_at', 'ar.duration_seconds', 'ar.match_status', 'ar.matching_method', 'ar.raw_data',
                 'zs.id as session_id', 'zs.title as meeting_title', 'zs.scheduled_at as meeting_scheduled_at', 'zs.recurrence_config',
                 'zs.zoom_batch_id as batch_id', 'zb.name as batch_name', 'zs.category_id', 'cat.name as category_name', 'u.name as student_name', 'u.pseudocode as student_pseudocode',
-            ])->orderBy('zs.id')->orderBy('ar.zoom_meeting_uuid')->orderBy('ar.joined_at')->get();
+            ])->selectSub($this->currentBatchName('u.id'), 'current_batch_name')
+            ->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
+            ->orderBy('zs.id')->orderBy('ar.zoom_meeting_uuid')->orderBy('ar.joined_at')->get();
 
         $groups = $query->groupBy(function ($record): string {
             $matched = in_array($record->match_status, ['matched', 'manually_matched'], true) && $record->student_id !== null;
@@ -276,6 +286,8 @@ class AdminReportController extends Controller
             return [
                 'batch_id' => $first->batch_id,
                 'batch_name' => $first->batch_name ?: 'No batch assigned',
+                'current_batch_id' => $first->current_batch_id,
+                'current_batch_name' => $first->student_name ? ($first->current_batch_name ?: 'No batch assigned') : 'Unavailable',
                 'category_name' => $first->category_name ?: 'No category assigned',
                 'meeting_id' => $first->session_id,
                 'meeting_title' => $first->meeting_title,
@@ -341,7 +353,8 @@ class AdminReportController extends Controller
     private function attendanceColumns(): array
     {
         return [
-            ['key' => 'batch_name', 'label' => 'Batch'], ['key' => 'category_name', 'label' => 'Category'], ['key' => 'batch_id', 'label' => 'Batch ID', 'type' => 'number'],
+            ['key' => 'current_batch_name', 'label' => 'Current batch'], ['key' => 'current_batch_id', 'label' => 'Current batch ID', 'type' => 'number'],
+            ['key' => 'batch_name', 'label' => 'Activity batch'], ['key' => 'category_name', 'label' => 'Category'], ['key' => 'batch_id', 'label' => 'Activity batch ID', 'type' => 'number'],
             ['key' => 'meeting_title', 'label' => 'Meeting'], ['key' => 'occurrence_date', 'label' => 'Occurrence date', 'type' => 'date'],
             ['key' => 'meeting_schedule', 'label' => 'Meeting schedule'], ['key' => 'student_name', 'label' => 'Student'], ['key' => 'participant_name', 'label' => 'Zoom participant name'],
             ['key' => 'pseudocode', 'label' => 'Pseudocode'], ['key' => 'attendance_status', 'label' => 'Attendance status'],
@@ -375,8 +388,26 @@ class AdminReportController extends Controller
                 ['key' => 'pseudocode', 'label' => 'Pseudocode'], ['key' => 'realization_count', 'label' => 'Submissions', 'type' => 'number'], ['key' => 'latest_submission', 'label' => 'Latest submission', 'type' => 'date'],
             ],
         };
-        array_splice($columns, 0, 0, [['key' => 'batch_name', 'label' => 'Batch'], ['key' => 'batch_id', 'label' => 'Batch ID', 'type' => 'number']]);
+        array_splice($columns, 0, 0, [
+            ['key' => 'current_batch_name', 'label' => 'Current batch'], ['key' => 'current_batch_id', 'label' => 'Current batch ID', 'type' => 'number'],
+            ['key' => 'activity_batch_name', 'label' => 'Activity batch'], ['key' => 'activity_batch_id', 'label' => 'Activity batch ID', 'type' => 'number'],
+        ]);
         return $columns;
+    }
+
+    private function currentBatchName(string $studentColumn): Builder
+    {
+        return DB::table('zoom_batch_memberships as current_membership')
+            ->join('zoom_batches as current_batch', 'current_batch.id', '=', 'current_membership.zoom_batch_id')
+            ->whereColumn('current_membership.student_id', $studentColumn)->where('current_membership.status', 'active')
+            ->orderByDesc('current_membership.id')->limit(1)->select('current_batch.name');
+    }
+
+    private function currentBatchId(string $studentColumn): Builder
+    {
+        return DB::table('zoom_batch_memberships as current_membership')
+            ->whereColumn('current_membership.student_id', $studentColumn)->where('current_membership.status', 'active')
+            ->orderByDesc('current_membership.id')->limit(1)->select('current_membership.zoom_batch_id');
     }
 
     private function reportTitle(string $report): string
