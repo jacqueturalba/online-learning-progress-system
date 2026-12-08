@@ -24,7 +24,7 @@ class AdminReferralController extends Controller
 
     public function assign(Request $request, User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
         $data = $request->validate(['referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))]]);
         return DB::transaction(function () use ($request, $student, $data) {
             $student = User::query()->lockForUpdate()->findOrFail($student->id);
@@ -45,7 +45,7 @@ class AdminReferralController extends Controller
             'referrer_id' => ['present', 'nullable', 'integer', Rule::exists('users', 'id')->where(fn ($q) => $q->whereIn('role', ['admin', 'member']))],
         ]);
         return DB::transaction(function () use ($request, $data) {
-            $students = User::query()->whereIn('id', $data['student_ids'])->where('role', 'student')->orderBy('id')->lockForUpdate()->get();
+            $students = User::query()->whereIn('id', $data['student_ids'])->where('is_learner', true)->orderBy('id')->lockForUpdate()->get();
             if ($students->count() !== count($data['student_ids'])) throw ValidationException::withMessages(['student_ids' => 'One or more selected accounts are no longer Students. No changes were made.']);
             $next = isset($data['referrer_id']) ? User::query()->whereKey($data['referrer_id'])->whereIn('role', ['admin', 'member'])->firstOrFail() : null;
             $changed = [];
@@ -72,7 +72,7 @@ class AdminReferralController extends Controller
         if ($memberMode && ! empty($data['referrer_id']) && $data['referrer_id'] !== (string) $actor->id) abort(403, 'Members can only view their own referrals.');
         $categoryName = DB::table('student_category_progress as scp')->join('categories as c', 'c.id', '=', 'scp.category_id')
             ->whereColumn('scp.student_id', 'users.id')->orderByDesc('scp.updated_at')->orderByDesc('scp.id')->select('c.name')->limit(1);
-        $query = User::query()->where('role', 'student')->with('referredByMember:id,name,role,serial_no')->addSelect(['current_category_name' => $categoryName]);
+        $query = User::query()->where('is_learner', true)->with('referredByMember:id,name,role,serial_no')->addSelect(['current_category_name' => $categoryName]);
         if ($memberMode) $query->where('referred_by_member_id', $actor->id);
         elseif (($data['referrer_id'] ?? '') === 'none') $query->whereNull('referred_by_member_id');
         elseif (! empty($data['referrer_id'])) $query->where('referred_by_member_id', (int) $data['referrer_id']);
@@ -103,11 +103,42 @@ class AdminReferralController extends Controller
 
     public function accounts(Request $request)
     {
-        $data = $request->validate(['role' => ['required', Rule::in(['admin', 'member'])], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)]]);
-        $query = User::query()->where('role', $data['role'])->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%')->orWhere('email', 'like', '%'.trim($data['search']).'%')->orWhere('serial_no', 'like', '%'.trim($data['search']).'%')))->orderBy('name')->orderBy('id');
+        $data = $request->validate(['role' => ['required', Rule::in(['admin', 'member', 'student', 'promotion'])], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)]]);
+        $query = User::query()->when($data['role'] === 'promotion', fn ($q) => $q->where('promotion_access', true), fn ($q) => $q->where('role', $data['role']))
+            ->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%')->orWhere('email', 'like', '%'.trim($data['search']).'%')->orWhere('serial_no', 'like', '%'.trim($data['search']).'%')))->orderBy('name')->orderBy('id');
         $page = $query->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
-        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
+        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'promotion_access' => (bool) $user->promotion_access, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
         return response()->json(['accounts' => $page, 'password_reset_enabled' => filled(config('bulk_users.default_password'))]);
+    }
+
+    public function setPromotionAccess(Request $request, User $account)
+    {
+        $data = $request->validate(['promotion_access' => ['required', 'boolean']]);
+        if ((bool) $account->promotion_access !== $data['promotion_access']) {
+            DB::transaction(function () use ($request, $account, $data): void {
+                User::query()->whereKey($account->id)->update(['promotion_access' => $data['promotion_access'], 'updated_at' => now()]);
+                DB::table('administrative_audits')->insert(['actor_user_id' => $request->user()->id, 'subject_user_id' => $account->id,
+                    'action' => $data['promotion_access'] ? 'account.promotion_access.granted' : 'account.promotion_access.removed',
+                    'subject_name' => $account->name, 'subject_email' => $account->email,
+                    'metadata' => json_encode(['role' => $account->role]), 'created_at' => now()]);
+            });
+        }
+        return response()->json(['message' => $data['promotion_access'] ? 'Promotion workspace access granted.' : 'Promotion workspace access removed.', 'promotion_access' => (bool) $data['promotion_access']]);
+    }
+
+    public function changeRole(Request $request, User $account)
+    {
+        $data = $request->validate(['role' => ['required', Rule::in(['student', 'member', 'admin'])]]);
+        abort_if($account->role === 'super_admin' || $account->id === $request->user()->id, 403);
+        abort_unless(in_array([$account->role, $data['role']], [['student', 'member'], ['member', 'admin'], ['admin', 'member'], ['member', 'student']], true), 422, 'That role change is not available.');
+        $previous = $account->role;
+        if ($previous !== $data['role']) DB::transaction(function () use ($request, $account, $data, $previous): void {
+            $account->forceFill(['role' => $data['role']])->save();
+            DB::table('administrative_audits')->insert(['actor_user_id' => $request->user()->id, 'subject_user_id' => $account->id,
+                'action' => 'account.role.changed', 'subject_name' => $account->name, 'subject_email' => $account->email,
+                'metadata' => json_encode(['previous_role' => $previous, 'new_role' => $data['role']]), 'created_at' => now()]);
+        });
+        return response()->json(['message' => 'Account role updated. Existing learning and campaign history has been kept.', 'role' => $data['role']]);
     }
 
     public function resetAccountPassword(Request $request, User $account)

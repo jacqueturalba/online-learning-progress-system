@@ -16,7 +16,7 @@ class MemberPortalController extends Controller
     {
         $member = $request->user();
         abort_unless($member->role === 'member' && filled($member->serial_no) && filled($member->referral_code), 403);
-        $students = User::query()->where('role', 'student')->where('referred_by_member_id', $member->id);
+        $students = User::query()->where('is_learner', true)->where('referred_by_member_id', $member->id);
         $studentIds = (clone $students)->select('id');
         $activitySince = now()->subDays(30);
         $activity = DB::table('student_lesson_progress as p')->whereIn('p.student_id', $studentIds);
@@ -41,7 +41,7 @@ class MemberPortalController extends Controller
     public function studentContext(Request $request, int $student)
     {
         $ownerId = (int) $request->user()->id;
-        $student = User::query()->whereKey($student)->where('role', 'student')->where('referred_by_member_id', $ownerId)->firstOrFail();
+        $student = User::query()->whereKey($student)->where('is_learner', true)->where('referred_by_member_id', $ownerId)->firstOrFail();
         $categories = Category::query()->with(['lessons' => function ($query) use ($student): void {
             $query->with(['progress' => fn ($progress) => $progress->where('student_id', $student->id),
                 'realizations' => fn ($realizations) => $realizations->where('student_id', $student->id)->latest('id')]);

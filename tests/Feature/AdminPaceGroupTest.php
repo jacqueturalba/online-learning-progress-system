@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\StudentPaceGroupAssigner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 uses(RefreshDatabase::class);
@@ -114,6 +115,7 @@ it('recalculates when a student completes a lesson and counts that lesson once a
     configurePaceGroups($this, $admin, 'weekly', ['A' => 1, 'B' => null, 'C' => null, 'D' => null]);
     $category = Category::create(['name' => 'Completion Category', 'sort_order' => 1, 'is_active' => true]);
     $lesson = Lesson::create(['category_id' => $category->id, 'title' => 'Completed once', 'sort_order' => 1, 'duration_seconds' => 100, 'is_published' => true]);
+    DB::table('student_realizations')->insert(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'realization' => 'Test reflection', 'submitted_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
     $this->actingAs($student)->putJson("/api/lessons/{$lesson->id}/progress", ['position_seconds' => 0, 'is_playing' => true])->assertOk();
     for ($second = 10; $second <= 50; $second += 10) {
         $this->travel(10)->seconds();

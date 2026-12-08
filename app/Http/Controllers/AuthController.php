@@ -30,6 +30,13 @@ class AuthController extends Controller
                 $referrer = $referrerId ? User::query()->whereKey($referrerId)->whereIn('role', ['admin', 'member'])->first() : null;
                 $user = User::create([...$data, 'role' => 'student']);
                 if ($referrer) $user->forceFill(['referred_by_member_id' => $referrer->id])->save();
+                $campaignId = $request->session()->get('registration_campaign_id');
+                $campaign = $campaignId ? \App\Models\PromotionalCampaign::query()->lockForUpdate()->whereKey($campaignId)->where('is_active', true)->first() : null;
+                if ($campaign) \App\Models\PromotionalAttribution::query()->firstOrCreate(['student_id' => $user->id], [
+                    'campaign_id' => $campaign->id, 'promotion_user_id' => $campaign->owner_user_id,
+                    'campaign_category' => $campaign->category, 'campaign_source' => $campaign->source,
+                    'referral_code' => $campaign->referral_code, 'registered_at' => now(),
+                ]);
                 return $user;
             });
         } catch (QueryException $exception) {
@@ -39,6 +46,7 @@ class AuthController extends Controller
         }
 
         $request->session()->forget('registration_referrer_id');
+        $request->session()->forget('registration_campaign_id');
         Auth::login($user, true);
         $request->session()->regenerate();
         return response()->json($this->authenticatedPayload($user), 201);
@@ -60,7 +68,7 @@ class AuthController extends Controller
             'admin', 'super_admin' => '/admin/dashboard',
             default => '/login',
         };
-        return ['user' => $user->only('id', 'name', 'email', 'role', 'must_change_password'), 'redirect' => $dashboard];
+        return ['user' => $user->only('id', 'name', 'email', 'role', 'is_learner', 'promotion_access', 'must_change_password'), 'redirect' => $dashboard];
     }
 
     public function login(Request $request)
@@ -72,7 +80,7 @@ class AuthController extends Controller
                 'email' => $identifier,
                 'password' => $data['password'],
                 fn ($query) => $query->where(fn ($accounts) => $accounts->whereIn('role', ['admin', 'super_admin', 'member'])
-                    ->orWhere(fn ($student) => $student->where('role', 'student')->where('is_active', true))),
+                    ->orWhere(fn ($student) => $student->where('is_learner', true)->where('is_active', true))),
             ];
         } else {
             $credentials = ['serial_no' => $identifier, 'role' => ['admin', 'member'], 'password' => $data['password']];
@@ -92,7 +100,7 @@ class AuthController extends Controller
         return response()->json(['message' => 'Signed out.']);
     }
 
-    public function me(Request $request) { return response()->json(['user' => $request->user()->only('id', 'name', 'email', 'role', 'country', 'address', 'phone_country_code', 'phone_number', 'must_change_password')]); }
+    public function me(Request $request) { return response()->json(['user' => $request->user()->only('id', 'name', 'email', 'role', 'is_learner', 'promotion_access', 'country', 'address', 'phone_country_code', 'phone_number', 'must_change_password')]); }
 
     public function updatePassword(Request $request)
     {

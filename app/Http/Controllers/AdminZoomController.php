@@ -23,7 +23,7 @@ class AdminZoomController extends Controller
 
         $settings = ZoomIntegrationSetting::query()->first();
         $status = $filters['status'] ?? 'all';
-        $students = User::query()->where('role', 'student')
+        $students = User::query()->where('is_learner', true)
             ->with(['zoomAssignment:id,student_id,zoom_url,is_active,assigned_by,updated_at', 'zoomBatchMemberships' => fn ($q) => $q->where('status', 'active')->with('zoomBatch')->orderByDesc('id')])
             ->when(trim($filters['search'] ?? '') !== '', function ($query) use ($filters) {
                 $search = trim($filters['search']);
@@ -127,7 +127,7 @@ class AdminZoomController extends Controller
 
     public function saveAssignment(Request $request, int $student)
     {
-        $studentRecord = User::query()->where('role', 'student')->findOrFail($student);
+        $studentRecord = User::query()->where('is_learner', true)->findOrFail($student);
         $data = $request->validate([
             'zoom_url' => ['required', 'url', 'regex:/^https?:\/\//i', 'max:2048'],
             'is_active' => ['required', 'boolean'],

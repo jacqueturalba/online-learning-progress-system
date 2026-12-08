@@ -151,7 +151,7 @@ class AdminBulkUserController extends Controller
                     }
                     $user = User::create(['name' => $record['name'], 'email' => $record['email'], 'role' => $record['role'], 'password' => $password]);
                     $user->forceFill(['serial_no' => $record['serial_no'] ?? $user->serial_no, 'must_change_password' => true])->save();
-                    if ($user->role === 'student' && $record['referred_by_member_id']) {
+                    if ($user->is_learner && $record['referred_by_member_id']) {
                         $memberStillValid = User::query()->whereKey($record['referred_by_member_id'])->whereIn('role', ['admin', 'member'])->exists();
                         abort_unless($memberStillValid, 409, 'A referring Admin or Member changed before import confirmation. Upload a fresh file.');
                         $user->forceFill(['referred_by_member_id' => $record['referred_by_member_id']])->save();

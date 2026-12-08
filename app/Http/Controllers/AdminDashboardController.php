@@ -17,11 +17,11 @@ class AdminDashboardController extends Controller
         $perPage = \App\Support\AdminPageSize::from($request);
         $activeSince = now()->subDays(30);
 
-        $students = User::query()->where('role', 'student');
+        $students = User::query()->where('is_learner', true);
         $categoryCounts = DB::table('student_lesson_progress as progress')
             ->join('lessons', 'lessons.id', '=', 'progress.lesson_id')
             ->join('users', 'users.id', '=', 'progress.student_id')
-            ->where('users.role', 'student')
+            ->where('users.is_learner', true)
             ->select('lessons.category_id', DB::raw('COUNT(DISTINCT progress.student_id) as students_count'))
             ->groupBy('lessons.category_id')
             ->pluck('students_count', 'category_id');
@@ -38,7 +38,7 @@ class AdminDashboardController extends Controller
             'active_students' => (clone $students)->whereHas('lessonProgress', fn ($query) => $query->where('last_watched_at', '>=', $activeSince))->count(),
             'total_lessons' => Lesson::count(),
             'completed_lessons' => StudentLessonProgress::query()->where('is_completed', true)
-                ->whereHas('student', fn ($query) => $query->where('role', 'student'))->count(),
+                ->whereHas('student', fn ($query) => $query->where('is_learner', true))->count(),
             'transfer_eligible_students' => StudentCategoryProgress::query()->whereNotNull('completed_at')
                 ->whereHas('category', fn ($query) => $query->where('is_active', true)->whereNull('deleted_at'))
                 ->distinct('student_id')->count('student_id'),
@@ -52,7 +52,7 @@ class AdminDashboardController extends Controller
                 ]),
             'recent_activity' => StudentLessonProgress::query()
                 ->whereNotNull('last_watched_at')
-                ->whereHas('student', fn ($query) => $query->where('role', 'student'))
+                ->whereHas('student', fn ($query) => $query->where('is_learner', true))
                 ->with(['student:id,name', 'lesson:id,title,category_id', 'lesson.category:id,name'])
                 ->latest('last_watched_at')
                 ->limit(8)

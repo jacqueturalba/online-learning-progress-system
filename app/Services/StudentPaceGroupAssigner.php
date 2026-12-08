@@ -67,16 +67,16 @@ class StudentPaceGroupAssigner
     public function recalculateStudent(int $studentId): array
     {
         $summary = $this->summaryFor($studentId);
-        $current = DB::table('users')->where('id', $studentId)->where('role', 'student')->value('pace_group');
+        $current = DB::table('users')->where('id', $studentId)->where('is_learner', true)->value('pace_group');
         if ($current !== $summary['pace_group']) {
-            DB::table('users')->where('id', $studentId)->where('role', 'student')->update(['pace_group' => $summary['pace_group']]);
+            DB::table('users')->where('id', $studentId)->where('is_learner', true)->update(['pace_group' => $summary['pace_group']]);
         }
         return $summary;
     }
 
     public function recalculateAll(): void
     {
-        DB::table('users')->where('role', 'student')->select('id', 'pace_group')->orderBy('id')->chunk(500, function ($students): void {
+        DB::table('users')->where('is_learner', true)->select('id', 'pace_group')->orderBy('id')->chunk(500, function ($students): void {
             $summaries = $this->summariesFor($students->pluck('id'));
             foreach ($students as $student) {
                 $group = $summaries->get($student->id)['pace_group'] ?? null;

@@ -30,7 +30,7 @@ class AdminTransferAnalysisController extends Controller
             'date_to' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
-            'format' => ['nullable', 'in:xlsx'],
+            'format' => ['nullable', 'in:xlsx,csv'],
         ]);
         $this->constrainBatchDateRange($filters);
         $this->validateDateRange($filters);
@@ -62,15 +62,18 @@ class AdminTransferAnalysisController extends Controller
             ->selectRaw('1 as is_transfer_eligible')
             ->selectRaw('CASE WHEN transfers.id IS NULL THEN 0 ELSE 1 END as is_transferred');
 
-        if (($filters['format'] ?? null) === 'xlsx') {
-            return app(ReportXlsxExporter::class)->download('transfer-analysis.xlsx', 'Transfer Analysis', [
-                ['key' => 'batch_name', 'label' => 'Batch'], ['key' => 'batch_id', 'label' => 'Batch ID', 'type' => 'number'],
+        $exportColumns = [
+                ['key' => 'batch_name', 'label' => 'Current batch'], ['key' => 'batch_id', 'label' => 'Batch ID', 'type' => 'number'],
                 ['key' => 'student_name', 'label' => 'Student'], ['key' => 'pseudocode', 'label' => 'Pseudocode'],
                 ['key' => 'pace_group', 'label' => 'Pace group'], ['key' => 'weekly_target', 'label' => 'Weekly target', 'type' => 'number'],
                 ['key' => 'category_name', 'label' => 'Completed category'], ['key' => 'category_completed_at', 'label' => 'Category completed', 'type' => 'date'],
                 ['key' => 'is_transfer_eligible', 'label' => 'Eligibility', 'type' => 'number'], ['key' => 'is_transferred', 'label' => 'Transfer status', 'type' => 'number'],
                 ['key' => 'transferred_to_category', 'label' => 'Transferred to'], ['key' => 'transferred_at', 'label' => 'Transfer date', 'type' => 'date'],
-            ], $rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
+            ];
+        if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('transfer-analysis.csv', $exportColumns, $rowsQuery->get());
+        if (($filters['format'] ?? null) === 'xlsx') {
+            return app(ReportXlsxExporter::class)->download('transfer-analysis.xlsx', 'Transfer Analysis', $exportColumns,
+$rowsQuery->get(), ['Category ID' => $filters['category_id'] ?? 'All', 'Lesson ID' => $filters['lesson_id'] ?? 'All', 'Pace group' => $filters['pace_group'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'], $summary);
         }
         $rows = $rowsQuery->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
@@ -94,7 +97,7 @@ class AdminTransferAnalysisController extends Controller
     public function store(Request $request)
     {
         $data = $request->validate([
-            'student_id' => ['required', 'integer', Rule::exists('users', 'id')->where('role', 'student')],
+            'student_id' => ['required', 'integer', Rule::exists('users', 'id')->where('is_learner', true)],
             'from_category_id' => ['required', 'integer', 'exists:categories,id'],
             'to_category_id' => ['required', 'integer', 'different:from_category_id', 'exists:categories,id'],
         ]);
@@ -142,7 +145,7 @@ class AdminTransferAnalysisController extends Controller
             ->join('users as u', 'u.id', '=', 'scp.student_id')
             ->join('categories as c', 'c.id', '=', 'scp.category_id')
             ->join('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
-            ->where('u.role', 'student')
+            ->where('u.is_learner', true)
             ->whereExists(TransferEligibility::eligibleCategoriesFor('u.id')
                 ->whereColumn('eligible_categories.id', 'scp.category_id'))
             ->leftJoin('student_category_transfers as transfers', fn ($join) => $join

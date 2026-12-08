@@ -11,9 +11,11 @@ class EnsureUserHasRole
     public function handle(Request $request, Closure $next, string $role): Response
     {
         $actualRole = $request->user()?->role;
-        $allowed = $role === 'admin' ? in_array($actualRole, ['admin', 'super_admin'], true) : $actualRole === $role;
+        $user = $request->user();
+        $allowed = $role === 'admin' ? in_array($actualRole, ['admin', 'super_admin'], true)
+            : ($role === 'student' ? (bool) $user?->is_learner : $actualRole === $role);
         $active = $request->user()?->getRawOriginal('is_active');
-        if ($role === 'student' && $actualRole === 'student' && $active !== null && ! (bool) $active) {
+        if ($role === 'student' && $user?->is_learner && $active !== null && ! (bool) $active) {
             $allowed = false;
         }
         abort_unless($allowed, 403);

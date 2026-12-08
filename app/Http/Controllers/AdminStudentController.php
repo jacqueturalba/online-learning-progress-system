@@ -30,7 +30,7 @@ class AdminStudentController extends Controller
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
 
-        $query = User::query()->where('role', 'student')->with(['paceGroup', 'referredByMember:id,name,role,serial_no'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
+        $query = User::query()->where('is_learner', true)->with(['paceGroup', 'referredByMember:id,name,role,serial_no'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
             ->with(['categoryProgress' => fn ($progress) => $progress->with('category')->orderByDesc('updated_at')->orderByDesc('id')]);
 
         if ($search = trim($filters['search'] ?? '')) {
@@ -102,7 +102,7 @@ class AdminStudentController extends Controller
 
     public function show(User $student, StudentPaceGroupAssigner $assigner)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
         $paceSummary = $assigner->recalculateStudent($student->id);
         $student->refresh()->load('paceGroup');
 
@@ -188,7 +188,7 @@ class AdminStudentController extends Controller
 
     public function update(Request $request, User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
         $data = $request->validate([
             'name' => ['required','string','max:120'], 'email' => ['required','email','max:255', Rule::unique('users','email')->ignore($student->id)],
             'country' => ['nullable','string','max:100'], 'address' => ['nullable','string','max:500'],
@@ -201,7 +201,7 @@ class AdminStudentController extends Controller
 
     public function archive(Request $request, User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
         $data = $request->validate(['is_active' => ['required','boolean']]);
         $student->update(['is_active' => $data['is_active']]);
         return response()->json(['is_active' => $student->is_active]);
@@ -209,7 +209,7 @@ class AdminStudentController extends Controller
 
     public function destroy(User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
         $hasHistory = $student->lessonProgress()->exists() || $student->categoryProgress()->exists()
             || $student->realizations()->exists() || $student->zoomAssignments()->exists()
             || $student->zoomBatchMemberships()->exists() || $student->zoomAttendanceRecords()->exists()
@@ -224,7 +224,7 @@ class AdminStudentController extends Controller
 
     public function updatePassword(Request $request, User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
 
         $data = $request->validate([
             'password' => ['required', 'confirmed', PasswordRule::defaults()],
@@ -236,7 +236,7 @@ class AdminStudentController extends Controller
 
     public function resetPassword(User $student)
     {
-        abort_unless($student->role === 'student', 404);
+        abort_unless($student->is_learner, 404);
 
         $student->forceFill(['password' => config('student.default_password')])->save();
 
