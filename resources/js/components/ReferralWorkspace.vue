@@ -34,4 +34,148 @@ function formatDate(value: string) { return new Intl.DateTimeFormat(undefined, {
 
 <style scoped>
 .referral-workspace{display:grid;gap:1rem}.referral-workspace>header p:last-child{max-width:72ch;color:#536976;line-height:1.55}.referral-workspace>header h2{margin:.2rem 0 .45rem}.referral-registrations{padding:1rem;background:#fff;border:1px solid #dce7ed;border-radius:14px}.referral-registrations>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.8rem}.referral-registrations h3{margin:.15rem 0}.referral-registrations>header>span{color:#536976;font-size:.88rem}.empty{padding:1rem;background:#f6fafb;border-radius:10px;color:#536976}
+
+/* ========================================
+   RESPONSIVE REPORT TABLE
+   No HTML changes required
+======================================== */
+
+.report-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.report-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 14px;
+  color: #374151;
+}
+
+.report-table-wrap thead {
+  background: #f8fafc;
+}
+
+.report-table-wrap th {
+  padding: 14px 18px;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.report-table-wrap td {
+  padding: 16px 18px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.report-table-wrap tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.report-table-wrap tbody tr:hover {
+  background: #f8fafc;
+}
+
+/* ========================================
+   TABLET
+======================================== */
+
+@media (max-width: 768px) {
+  .report-table-wrap th,
+  .report-table-wrap td {
+    padding: 12px 14px;
+  }
+}
+
+/* ========================================
+   MOBILE
+======================================== */
+
+@media (max-width: 600px) {
+  .report-table-wrap {
+    overflow: visible;
+    border: none;
+    background: transparent;
+  }
+
+  .report-table-wrap table,
+  .report-table-wrap tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .report-table-wrap thead {
+    display: none;
+  }
+
+  .report-table-wrap tbody {
+    display: grid;
+    gap: 12px;
+  }
+
+  .report-table-wrap tbody tr {
+    display: grid;
+    grid-template-columns: 1fr;
+    padding: 4px 16px;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  }
+
+  .report-table-wrap tbody tr:hover {
+    background: #ffffff;
+  }
+
+  .report-table-wrap td {
+    display: block;
+    padding: 12px 0;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .report-table-wrap td:last-child {
+    border-bottom: none;
+  }
+
+  /* First column stands out as the record title */
+  .report-table-wrap td:first-child {
+    font-weight: 600;
+    color: #111827;
+  }
+
+  /* Labels generated automatically from the existing table header */
+  .report-table-wrap tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .report-table-wrap tbody td:nth-child(1)::before {
+    content: "Name";
+  }
+
+  .report-table-wrap tbody td:nth-child(2)::before {
+    content: "Registration date";
+  }
+
+  .report-table-wrap tbody td:nth-child(3)::before {
+    content: "Account status";
+  }
+}
+
 </style>
