@@ -31,6 +31,7 @@ const students = ref<StudentPage | null>(null), categories = ref<CategoryOption[
 const referrers=ref<Referrer[]>([]), referralCampaigns=ref<ReferralCampaign[]>([]), perPage=ref(25), chosenReferrer=ref(''), selectedReferrerId=ref(''), selectedCampaignId=ref(''), referralSaving=ref(false), referralNotice=ref('');
 const search = ref(''), categoryId = ref(''), paceGroup = ref(''), batchId = ref(''), guideGroup = ref(''), guideRegion = ref('');
 const loading = ref(false), error = ref(''), detailLoading = ref(false), detailError = ref(''), selectedStudent = ref<StudentDetails | null>(null);
+const historyDeletionWarning = ref(''), permanentDeleteOpen = ref(false), permanentDeletePhrase = ref(''), permanentDeleting = ref(false), studentDeleteNotice = ref('');
 const updatingPassword = ref(false), resettingPassword = ref(false), passwordNotice = ref('');
 const editingProfile = ref(false), savingProfile = ref(false), profileDraft = ref({real_name:'',email:'',country:'',address:'',phone_country_code:'',phone_number:'',who_invited:''});
 const targetDrafts = ref<Record<string, number | null>>({}), measurementPeriod = ref<'weekly'|'monthly'>('weekly'), savingTargets = ref(false), targetNotice = ref(''), targetError = ref('');
@@ -101,6 +102,7 @@ function scheduleSearch() {
 function resetStudentFilters() { search.value = ''; categoryId.value = ''; paceGroup.value = ''; batchId.value = ''; guideGroup.value = ''; guideRegion.value = ''; void loadStudents(1); }
 
 async function viewStudent(id: number) {
+  historyDeletionWarning.value = ''; permanentDeleteOpen.value = false; permanentDeletePhrase.value = '';
   detailLoading.value = true;
   detailError.value = '';
   passwordNotice.value = '';
@@ -148,7 +150,36 @@ async function saveProfile() {
   catch(e){detailError.value=(e as Error).message} finally{savingProfile.value=false}
 }
 async function setArchived(active:boolean) { if(!selectedStudent.value)return; const question=active?'Restore this student account?':'Archive this student and prevent sign-in while preserving history?'; if(!window.confirm(question))return; const r=await fetch(`/api/admin/students/${selectedStudent.value.id}/archive`,{method:'PATCH',credentials:'same-origin',headers:csrfHeaders(),body:JSON.stringify({is_active:active})}),b=await r.json(); if(!r.ok){detailError.value=b.message||'Account status could not be changed.';return} selectedStudent.value.is_active=b.is_active; await loadStudents(students.value?.current_page||1); }
-async function deleteStudent() { if(!selectedStudent.value || !window.confirm('Permanently delete this student account? Any existing progress, enrollment, realization, Zoom, or attendance history blocks deletion.'))return; const r=await fetch(`/api/admin/students/${selectedStudent.value.id}`,{method:'DELETE',credentials:'same-origin',headers:csrfHeaders()}),b=await r.json(); if(!r.ok){detailError.value=b.message||'Student account could not be deleted.';return} selectedStudent.value=null; await loadStudents(students.value?.current_page||1); }
+async function deleteStudent() {
+  if (!selectedStudent.value || !window.confirm('Delete this student account? If it has learning or Zoom history, you can archive it or choose permanent deletion.')) return;
+  detailError.value = ''; historyDeletionWarning.value = '';
+  try {
+    const r = await fetch(`/api/admin/students/${selectedStudent.value.id}`, { method: 'DELETE', credentials: 'same-origin', headers: csrfHeaders() });
+    const b = await r.json();
+    if (!r.ok) {
+      if (r.status === 422 && b.message === 'This student has learning or Zoom history. Archive the account to preserve its records.') {
+        historyDeletionWarning.value = b.message; return;
+      }
+      throw new Error(b.message || 'Student account could not be deleted.');
+    }
+    studentDeleteNotice.value = b.message || 'Student account deleted.'; selectedStudent.value = null;
+    await loadStudents(students.value?.current_page || 1);
+  } catch (caught) { detailError.value = (caught as Error).message; }
+}
+function openPermanentDelete() { permanentDeletePhrase.value = ''; detailError.value = ''; permanentDeleteOpen.value = true; }
+async function permanentlyDeleteStudent() {
+  if (!selectedStudent.value || permanentDeleting.value || permanentDeletePhrase.value.trim() !== 'permanently delete') return;
+  permanentDeleting.value = true; detailError.value = '';
+  try {
+    const r = await fetch(`/api/admin/students/${selectedStudent.value.id}/permanent`, { method: 'DELETE', credentials: 'same-origin', headers: csrfHeaders(), body: JSON.stringify({ confirmation_phrase: permanentDeletePhrase.value }) });
+    const b = await r.json();
+    if (!r.ok) throw new Error(b.message || Object.values(b.errors || {}).flat()[0] as string || 'Permanent deletion could not be completed.');
+    studentDeleteNotice.value = b.message || 'Student account and associated records were permanently deleted.';
+    permanentDeleteOpen.value = false; selectedStudent.value = null;
+    await loadStudents(students.value?.current_page || 1);
+  } catch (caught) { detailError.value = (caught as Error).message; }
+  finally { permanentDeleting.value = false; }
+}
 
 async function updateStudentPassword(event: Event) {
   if (!selectedStudent.value || updatingPassword.value) return;
@@ -233,6 +264,7 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
       </div>
       <div class="bulk-toolbar"><label><input type="checkbox" :checked="allSelected" @change="toggleAll"> Select all on this page</label><span>{{ selectedIds.length }} selected</span><label v-if="selectedIds.length">Set referrer<select v-model="chosenReferrer"><option value="">Unassigned · remove referrer</option><option v-for="referrer in referrers" :key="referrer.id" :value="String(referrer.id)">{{ referrer.name }} · {{ referrer.role }}</option></select></label><button v-if="selectedIds.length" class="secondary-button" :disabled="referralSaving" @click="assignSelectedReferrer">{{ referralSaving?'Updating…':'Apply referrer' }}</button><button class="secondary-button" :disabled="!selectedIds.length" @click="exportSelected('export')">Export to Excel</button><button class="secondary-button" :disabled="!selectedIds.length" @click="exportSelected('print')">Print forms / Save PDF</button></div>
       <p v-if="referralNotice" class="student-success" role="status">{{ referralNotice }}</p>
+      <p v-if="studentDeleteNotice" class="student-success" role="status">{{ studentDeleteNotice }}</p>
       <p v-if="error" class="student-error" role="alert">{{ error }}</p>
       <div class="student-table-wrap">
         <table class="student-table">
@@ -267,7 +299,7 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
       <p v-if="detailLoading" class="student-table-message">Loading student history…</p>
       <p v-if="detailError" class="student-error" role="alert">{{ detailError }}</p>
       <template v-if="selectedStudent">
-        <div class="student-profile-actions"><button class="secondary-button" @click="editingProfile=!editingProfile">{{editingProfile?"Cancel edit":"Edit student information"}}</button><button class="secondary-button" @click="setArchived(!selectedStudent.is_active)">{{selectedStudent.is_active?"Archive account":"Restore account"}}</button><button class="category-action remove" @click="deleteStudent">Delete account</button></div><form v-if="editingProfile" class="student-profile-edit" @submit.prevent="saveProfile"><label>Name<input v-model="profileDraft.real_name" maxlength="120" required></label><label>Email<input v-model="profileDraft.email" type="email" maxlength="255" required></label><label>Country<input v-model="profileDraft.country" maxlength="100"></label><label>Address<input v-model="profileDraft.address" maxlength="500"></label><label>Phone country code<input v-model="profileDraft.phone_country_code"></label><label>Phone number<input v-model="profileDraft.phone_number"></label><label>Who invited you?<input v-model="profileDraft.who_invited" maxlength="191"></label><button class="primary" :disabled="savingProfile">{{savingProfile?"Saving…":"Save student information"}}</button></form><div class="student-detail-grid">
+        <div class="student-profile-actions"><button class="secondary-button" @click="editingProfile=!editingProfile">{{editingProfile?"Cancel edit":"Edit student information"}}</button><button class="secondary-button" @click="setArchived(!selectedStudent.is_active)">{{selectedStudent.is_active?"Archive account":"Restore account"}}</button><button class="category-action remove" @click="deleteStudent">Delete account</button></div><div v-if="historyDeletionWarning" class="permanent-delete-warning" role="alert"><strong>{{ historyDeletionWarning }}</strong><p>Archiving keeps the student’s records and prevents sign-in. Permanent deletion removes the account and its associated records.</p><button class="permanent-delete-button" type="button" @click="openPermanentDelete">Permanently Delete Account</button></div><form v-if="editingProfile" class="student-profile-edit" @submit.prevent="saveProfile"><label>Name<input v-model="profileDraft.real_name" maxlength="120" required></label><label>Email<input v-model="profileDraft.email" type="email" maxlength="255" required></label><label>Country<input v-model="profileDraft.country" maxlength="100"></label><label>Address<input v-model="profileDraft.address" maxlength="500"></label><label>Phone country code<input v-model="profileDraft.phone_country_code"></label><label>Phone number<input v-model="profileDraft.phone_number"></label><label>Who invited you?<input v-model="profileDraft.who_invited" maxlength="191"></label><button class="primary" :disabled="savingProfile">{{savingProfile?"Saving…":"Save student information"}}</button></form><div class="student-detail-grid">
           <article class="student-info-card"><h3><UserRound :size="17" /> Personal information</h3><dl><div><dt>Real name</dt><dd>{{ selectedStudent.personal_information.real_name }}</dd></div><div><dt>Email</dt><dd>{{ selectedStudent.personal_information.email }}</dd></div><div><dt>Country</dt><dd>{{ selectedStudent.personal_information.country || '—' }}</dd></div><div><dt>Complete address</dt><dd>{{ selectedStudent.personal_information.address || '—' }}</dd></div><div><dt>Phone</dt><dd>{{ selectedStudent.personal_information.phone_country_code || '' }} {{ selectedStudent.personal_information.phone_number || '—' }}</dd></div><div><dt>Pseudocode</dt><dd><span class="student-pseudocode">{{ selectedStudent.pseudocode }}</span><small>Permanent identifier · student editing is not available</small></dd></div><div><dt>Registration date</dt><dd>{{ formatDate(selectedStudent.registered_at) }}</dd><dt>Who invited you?</dt><dd>{{ selectedStudent.who_invited || "—" }}</dd></div><div><dt>Account status</dt><dd><span class="student-status" :class="selectedStudent.is_active ? 'active' : 'inactive'">{{ selectedStudent.is_active ? 'Active' : 'Inactive' }}</span></dd></div></dl></article>
           <article class="student-info-card"><h3>Referral assignments</h3><div class="referral-assignment-grid"><label><strong>Assign Guide</strong><small>Choose an active Member, Admin, or Super Admin account.</small><ReportSearchSelect v-model="selectedReferrerId" :options="referrers.map(item => ({value:String(item.id),label:`${item.name} · ${item.email} · ${item.role}`}))" placeholder="Search guide accounts"/><button class="secondary-button" :disabled="referralSaving" @click="assignOneReferrer">{{ referralSaving ? 'Updating…' : 'Save guide' }}</button></label><label><strong>Assign Promotional Link</strong><small>This current source is separate from the guide and registration history.</small><ReportSearchSelect v-model="selectedCampaignId" :options="campaignOptions" placeholder="Search promotional links"/><button class="secondary-button" :disabled="referralSaving" @click="assignStudentCampaign">{{ referralSaving ? 'Updating…' : 'Save promotional link' }}</button></label></div><p v-if="selectedStudent.referrer" class="muted">Current guide: {{ selectedStudent.referrer.name }} · {{ selectedStudent.referrer.email }}</p><p v-else class="muted">No guide is assigned.</p><p v-if="selectedStudent.referral_campaign" class="muted">Current promotional link: {{ selectedStudent.referral_campaign.name }} · {{ selectedStudent.referral_campaign.owner_email || selectedStudent.referral_campaign.owner_name || 'Owner unavailable' }}{{ selectedStudent.referral_campaign.is_active ? '' : ' · Inactive' }}</p><p v-else class="muted">No promotional link is assigned.</p></article>
           <article class="student-info-card"><h3><Clock3 :size="17" /> Learning assignment</h3><dl><div><dt>Current category</dt><dd>{{ selectedStudent.current_category?.name ?? 'Not started' }}<small v-if="selectedStudent.current_category">{{ selectedStudent.current_category.completed_lessons }} of {{ selectedStudent.current_category.total_lessons }} lessons · {{ selectedStudent.current_category.progress_percentage }}%</small></dd></div><div><dt>Automatic pace group</dt><dd><strong>{{ paceLabel(selectedStudent.pace_group) }}</strong><small>{{ selectedStudent.pace_completed_count }} completed {{ periodLabel(selectedStudent.measurement_period) }}</small></dd></div></dl></article>
@@ -287,5 +319,14 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
         <section class="student-info-card student-history-section"><div class="student-detail-heading"><div><p class="eyebrow">LEARNING RECORD</p><h3>Detailed learning history</h3></div></div><div v-if="selectedStudent.learning_history.length" class="student-history-list"><article v-for="category in selectedStudent.learning_history" :key="category.id" class="student-history-category"><div class="student-history-heading"><div><strong>{{ category.name }}</strong><span v-if="category.is_archived" class="dashboard-archived">Archived</span></div><span>{{ category.completed_lessons }}/{{ category.total_lessons }} complete · {{ category.progress_percentage }}%</span></div><div class="student-progress-track"><span :style="{ width: `${category.progress_percentage}%` }"></span></div><p v-if="category.completed_at" class="student-history-complete">Category completed {{ formatDate(category.completed_at) }}</p><ul><li v-for="lesson in category.lessons" :key="lesson.id"><span class="history-state" :class="{ complete: lesson.is_completed }"><Check v-if="lesson.is_completed" :size="14" /><CirclePlay v-else :size="14" /></span><span>{{ lesson.title }}<small>{{ lesson.is_completed ? 'Completed' : lesson.last_watched_at ? 'In progress · '+lesson.progress_percentage+'%' : lesson.is_published ? 'Not started' : 'Archived' }}</small></span><time v-if="lesson.last_watched_at">{{ formatDate(lesson.last_watched_at) }}</time></li></ul></article></div><p v-else class="student-detail-empty">No learning history has been recorded yet.</p></section>
       </template>
     </section>
+    <div v-if="permanentDeleteOpen" class="permanent-delete-backdrop" role="presentation" @click.self="permanentDeleteOpen=false">
+      <section class="permanent-delete-modal" role="dialog" aria-modal="true" aria-labelledby="permanent-delete-title" aria-describedby="permanent-delete-warning">
+        <h2 id="permanent-delete-title">Permanently Delete Student Account?</h2>
+        <p id="permanent-delete-warning">This action is irreversible. All associated student data, including learning history, lesson progress, Zoom attendance, and other related records, will be permanently deleted. This action cannot be undone.</p>
+        <label>Type <code>permanently delete</code> to continue<input v-model="permanentDeletePhrase" type="text" autocomplete="off" spellcheck="false" aria-label="Type permanently delete to confirm"></label>
+        <p v-if="detailError" class="student-error" role="alert">{{ detailError }}</p>
+        <div class="permanent-delete-actions"><button class="secondary-button" type="button" :disabled="permanentDeleting" @click="permanentDeleteOpen=false">Cancel</button><button class="permanent-delete-confirm" type="button" :disabled="permanentDeleting || permanentDeletePhrase.trim() !== 'permanently delete'" @click="permanentlyDeleteStudent">{{ permanentDeleting ? 'Deleting…' : 'Confirm Permanent Deletion' }}</button></div>
+      </section>
+    </div>
   </div>
 </template>

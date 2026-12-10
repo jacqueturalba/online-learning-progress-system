@@ -15,6 +15,8 @@ use App\Services\StudentPaceGroupAssigner;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password as PasswordRule;
 
@@ -269,13 +271,68 @@ class AdminStudentController extends Controller
         $hasHistory = $student->lessonProgress()->exists() || $student->categoryProgress()->exists()
             || $student->realizations()->exists() || $student->zoomAssignments()->exists()
             || $student->zoomBatchMemberships()->exists() || $student->zoomAttendanceRecords()->exists()
+            || DB::table('zoom_attendance_occurrence_students')->where('student_id', $student->id)->exists()
             || $student->enrollmentForms()->exists()
             || DB::table('student_enrollment_settings')->where('student_id', $student->id)->exists()
             || DB::table('student_category_transfers')->where('student_id', $student->id)->exists()
-            || DB::table('student_milestone_responses')->where('student_id', $student->id)->exists();
+            || DB::table('student_milestone_responses')->where('student_id', $student->id)->exists()
+            || DB::table('lesson_progress_sync_updates')->where('student_id', $student->id)->exists()
+            || DB::table('personal_referral_attributions')->where('student_id', $student->id)->exists()
+            || DB::table('promotional_attributions')->where('student_id', $student->id)->exists();
         abort_if($hasHistory, 422, 'This student has learning or Zoom history. Archive the account to preserve its records.');
         $student->delete();
         return response()->json(['message' => 'Student account deleted.']);
+    }
+
+    public function destroyPermanently(Request $request, User $student)
+    {
+        abort_unless($student->is_learner, 404);
+        $data = $request->validate([
+            'confirmation_phrase' => ['required', 'string', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (trim($value) !== 'permanently delete') $fail('Type the exact phrase permanently delete to confirm.');
+            }],
+        ]);
+        abort_unless(in_array($request->user()->role, ['admin', 'super_admin'], true), 403);
+
+        $studentId = (int) $student->id;
+        $actorId = (int) $request->user()->id;
+
+        try {
+            DB::transaction(function () use ($student, $studentId, $actorId): void {
+                DB::table('administrative_audits')->insert([
+                    'actor_user_id' => $actorId,
+                    'subject_user_id' => null,
+                    'action' => 'student.permanently_deleted',
+                    'metadata' => json_encode(['deleted_student_id' => $studentId], JSON_THROW_ON_ERROR),
+                    'created_at' => now(),
+                ]);
+
+                foreach ([
+                    'student_lesson_progress', 'student_category_progress', 'lesson_progress_sync_updates',
+                    'student_realizations', 'student_category_transfers', 'student_milestone_responses',
+                    'student_zoom_assignments', 'zoom_batch_memberships', 'zoom_attendance_records',
+                    'zoom_attendance_occurrence_students', 'student_enrollment_settings', 'student_enrollment_forms',
+                    'personal_referral_attributions', 'promotional_attributions',
+                ] as $table) {
+                    if (Schema::hasTable($table) && Schema::hasColumn($table, 'student_id')) {
+                        DB::table($table)->where('student_id', $studentId)->delete();
+                    }
+                }
+
+                if (Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id')) {
+                    DB::table('sessions')->where('user_id', $studentId)->delete();
+                }
+
+                $student->delete();
+            });
+        } catch (\Throwable $exception) {
+            report($exception);
+            return response()->json(['message' => 'Permanent deletion failed. No account or database records were removed. Resolve the related-record issue and try again.'], 409);
+        }
+
+        Storage::disk('local')->deleteDirectory('enrollment/'.$studentId);
+
+        return response()->json(['message' => 'Student account and associated records were permanently deleted.']);
     }
 
     public function updatePassword(Request $request, User $student)

@@ -129,6 +129,7 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::get('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'show']);
     Route::put('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'update']);
     Route::patch('/students/{student}/archive', [App\Http\Controllers\AdminStudentController::class, 'archive']);
+    Route::delete('/students/{student}/permanent', [App\Http\Controllers\AdminStudentController::class, 'destroyPermanently']);
     Route::delete('/students/{student}', [App\Http\Controllers\AdminStudentController::class, 'destroy']);
     Route::get('/lesson-milestone', [App\Http\Controllers\AdminLessonMilestoneController::class, 'show']);
     Route::put('/lesson-milestone', [App\Http\Controllers\AdminLessonMilestoneController::class, 'update']);
