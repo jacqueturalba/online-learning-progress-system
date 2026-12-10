@@ -117,48 +117,82 @@ class AdminReferralController extends Controller
         $data = $request->validate(['referrer_id' => ['nullable', 'string', 'max:32', function ($attribute, $value, $fail): void {
             if ($value === 'none') return;
             if (! ctype_digit((string) $value) || ! User::query()->whereKey($value)->whereIn('role', ['admin', 'member', 'super_admin'])->exists()) $fail('Choose a valid Member, Admin, or Super Admin referrer.');
-        }], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)], 'format' => ['nullable', 'in:xlsx']]);
+        }], 'guide_group' => ['nullable', 'string', 'max:100'], 'guide_region' => ['nullable', 'string', 'max:100'], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)], 'format' => ['nullable', 'in:xlsx,csv']]);
         $memberMode = $actor->role === 'member';
         if ($memberMode && ! empty($data['referrer_id']) && $data['referrer_id'] !== (string) $actor->id) abort(403, 'Members can only view their own referrals.');
         $categoryName = DB::table('student_category_progress as scp')->join('categories as c', 'c.id', '=', 'scp.category_id')
             ->whereColumn('scp.student_id', 'users.id')->orderByDesc('scp.updated_at')->orderByDesc('scp.id')->select('c.name')->limit(1);
-        $query = User::query()->where('is_learner', true)->with('referredByMember:id,name,role,serial_no')->addSelect(['current_category_name' => $categoryName]);
+        $query = User::query()->where('is_learner', true)->with('referredByMember:id,name,role,serial_no,user_group,region')->addSelect(['current_category_name' => $categoryName]);
         if ($memberMode) $query->where('referred_by_member_id', $actor->id);
         elseif (($data['referrer_id'] ?? '') === 'none') $query->whereNull('referred_by_member_id');
         elseif (! empty($data['referrer_id'])) $query->where('referred_by_member_id', (int) $data['referrer_id']);
+        foreach (['guide_group' => 'user_group', 'guide_region' => 'region'] as $filterKey => $profileColumn) {
+            if (! isset($data[$filterKey])) continue;
+            if ($data[$filterKey] === 'unassigned') {
+                $query->where(function (Builder $students) use ($profileColumn): void {
+                    $students->whereNull('referred_by_member_id')->orWhereHas('referredByMember', fn (Builder $guide) => $guide->whereNull($profileColumn)->orWhere($profileColumn, ''));
+                });
+            } else {
+                $query->whereHas('referredByMember', fn (Builder $guide) => $guide->where($profileColumn, $data[$filterKey]));
+            }
+        }
         if ($search = trim($data['search'] ?? '')) $query->where(fn (Builder $q) => $q->where('name', 'like', '%'.$search.'%')->orWhere('email', 'like', '%'.$search.'%')->orWhere('phone_number', 'like', '%'.$search.'%')->orWhere('address', 'like', '%'.$search.'%'));
         $categoryExpression = "COALESCE((SELECT c.name FROM student_category_progress scp JOIN categories c ON c.id = scp.category_id WHERE scp.student_id = users.id ORDER BY scp.updated_at DESC, scp.id DESC LIMIT 1), 'Not categorized')";
         $matchingIds = (clone $query)->reorder()->select('users.id');
         $categoryCounts = DB::table('users as report_students')->whereIn('report_students.id', $matchingIds)
             ->selectRaw("COALESCE((SELECT c.name FROM student_category_progress scp JOIN categories c ON c.id = scp.category_id WHERE scp.student_id = report_students.id ORDER BY scp.updated_at DESC, scp.id DESC LIMIT 1), 'Not categorized') as category_name")
             ->selectRaw('COUNT(*) as students')->groupBy('category_name')->get()->map(fn ($row) => ['category' => $row->category_name, 'students' => (int) $row->students])->values();
-        if (($data['format'] ?? null) === 'xlsx') {
+        if (in_array(($data['format'] ?? null), ['xlsx', 'csv'], true)) {
             $rows = (clone $query)->orderBy('name')->orderBy('id')->get()->map(fn (User $student) => ['name' => $student->name,
                 'phone' => trim(($student->phone_country_code ?? '').' '.($student->phone_number ?? '')) ?: 'Not provided', 'email' => $student->email ?: 'Not provided',
-                'address' => $student->address ?: 'Not provided', 'category' => $student->current_category_name ?: 'Not categorized', 'referrer_name' => $student->referredByMember?->name ?? 'Unassigned']);
-            return app(ReportXlsxExporter::class)->download('guide-referrals.xlsx', 'Guide Referral Report', [
-            ['key' => 'name', 'label' => 'Student'], ['key' => 'phone', 'label' => 'Phone'], ['key' => 'email', 'label' => 'Email'], ['key' => 'address', 'label' => 'Address'], ['key' => 'category', 'label' => 'Student category'], ['key' => 'referrer_name', 'label' => 'Guide / Referrer'],
-            ], $rows);
+                'address' => $student->address ?: 'Not provided', 'category' => $student->current_category_name ?: 'Not categorized', 'referrer_name' => $student->referredByMember?->name ?? 'Unassigned',
+                'guide_group' => $student->referredByMember?->user_group ?: '—', 'guide_region' => $student->referredByMember?->region ?: '—']);
+            $columns = [
+            ['key' => 'name', 'label' => 'Student'], ['key' => 'phone', 'label' => 'Phone'], ['key' => 'email', 'label' => 'Email'], ['key' => 'address', 'label' => 'Address'], ['key' => 'category', 'label' => 'Student category'], ['key' => 'referrer_name', 'label' => 'Guide / Referrer'], ['key' => 'guide_group', 'label' => 'Guide Group'], ['key' => 'guide_region', 'label' => 'Guide Region'],
+            ];
+            return ($data['format'] ?? null) === 'csv'
+                ? app(\App\Services\ReportCsvExporter::class)->download('guide-referrals.csv', $columns, $rows)
+                : app(ReportXlsxExporter::class)->download('guide-referrals.xlsx', 'Guide Referral Report', $columns, $rows);
         }
+        $applicableGuideIds = DB::table('users as referral_students')->where('is_learner', true)->whereNotNull('referred_by_member_id')
+            ->when($memberMode, fn ($q) => $q->where('referred_by_member_id', $actor->id))->select('referred_by_member_id')->distinct();
+        $guideProfiles = User::query()->whereIn('id', $applicableGuideIds)->whereIn('role', ['member', 'admin', 'super_admin']);
+        $guideGroups = (clone $guideProfiles)->whereNotNull('user_group')->where('user_group', '<>', '')->distinct()->orderBy('user_group')->pluck('user_group')->values();
+        $guideRegions = (clone $guideProfiles)->whereNotNull('region')->where('region', '<>', '')->distinct()->orderBy('region')->pluck('region')->values();
         $referrers = $memberMode ? [] : User::query()->whereIn('role', ['admin', 'member', 'super_admin'])->orderBy('role')->orderBy('name')->get(['id', 'name', 'role']);
         $page = $query->orderBy('name')->orderBy('id')->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
         $rows = $page->getCollection()->map(fn (User $student) => ['id' => $student->id, 'name' => $student->name, 'phone_country_code' => $student->phone_country_code, 'phone_number' => $student->phone_number,
             'email' => $student->email, 'address' => $student->address, 'category' => $student->current_category_name,
+            'guide_group' => $student->referredByMember?->user_group, 'guide_region' => $student->referredByMember?->region,
             'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'role' => $student->referredByMember->role] : null])->values();
         return response()->json(['summary' => ['total_students' => $page->total(), 'categories' => $categoryCounts],
             'rows' => $rows->map(fn ($row) => $row + ['phone' => trim(($row['phone_country_code'] ?? '').' '.($row['phone_number'] ?? '')) ?: null, 'referrer_name' => $row['referrer']['name'] ?? null]),
             'pagination' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage(), 'from' => $page->firstItem(), 'to' => $page->lastItem()],
-            'filters' => ['referrers' => $referrers, 'referrer_id' => $memberMode ? (string) $actor->id : ($data['referrer_id'] ?? '')]]);
+            'filters' => ['referrers' => $referrers, 'guide_groups' => $guideGroups, 'guide_regions' => $guideRegions,
+                'referrer_id' => $memberMode ? (string) $actor->id : ($data['referrer_id'] ?? '')]]);
     }
 
     public function accounts(Request $request)
     {
-        $data = $request->validate(['role' => ['required', Rule::in(['admin', 'member', 'student', 'promotion'])], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)]]);
+        $roles = $request->user()->role === 'super_admin' ? ['admin', 'member', 'student', 'super_admin', 'promotion'] : ['admin', 'member', 'student', 'promotion'];
+        $data = $request->validate(['role' => ['required', Rule::in($roles)], 'search' => ['nullable', 'string', 'max:120'], 'page' => ['nullable', 'integer', 'min:1'], 'per_page' => ['nullable', 'integer', Rule::in(self::PAGE_SIZES)]]);
         $query = User::query()->when($data['role'] === 'promotion', fn ($q) => $q->where('promotion_access', true), fn ($q) => $q->where('role', $data['role']))
             ->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%')->orWhere('email', 'like', '%'.trim($data['search']).'%')->orWhere('serial_no', 'like', '%'.trim($data['search']).'%')))->orderBy('name')->orderBy('id');
         $page = $query->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
-        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'promotion_access' => (bool) $user->promotion_access, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
+        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'user_group' => $user->user_group, 'region' => $user->region, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'promotion_access' => (bool) $user->promotion_access, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
         return response()->json(['accounts' => $page, 'password_reset_enabled' => filled(config('bulk_users.default_password'))]);
+    }
+
+    public function updateProfileFields(Request $request, User $account)
+    {
+        abort_unless(in_array($account->role, ['member', 'admin', 'super_admin'], true), 404);
+        abort_if($account->role === 'super_admin' && $request->user()->role !== 'super_admin', 403);
+        $data = $request->validate([
+            'user_group' => ['present', 'nullable', 'string', 'max:100'],
+            'region' => ['present', 'nullable', 'string', 'max:100'],
+        ]);
+        $account->forceFill($data)->save();
+        return response()->json(['message' => 'Account profile fields updated.', 'user_group' => $account->user_group, 'region' => $account->region]);
     }
 
     public function setPromotionAccess(Request $request, User $account)

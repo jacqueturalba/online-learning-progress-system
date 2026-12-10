@@ -4,7 +4,7 @@ import { Check, ChevronLeft, ChevronRight, Clock3, ExternalLink, Eye, Search, Us
 import ReportSearchSelect from './ReportSearchSelect.vue';
 
 type PaceOption = { value: string; label: string; weekly_target: number; minimum_completed_lessons: number | null; measurement_period: 'weekly' | 'monthly' };
-type Referrer = { id: number; name: string; email: string; role: 'admin'|'member'|'super_admin'; serial_no: string|null };
+type Referrer = { id: number; name: string; email: string; role: 'admin'|'member'|'super_admin'; serial_no: string|null; user_group?: string|null; region?: string|null };
 type ReferralCampaign = { id: number; name: string; category: string; source: string; is_active: boolean; owner_name?: string|null; owner_email?: string|null };
 type StudentRow = {
   id: number; name: string; email: string; pseudocode: string; referrer: Referrer|null; referral_campaign: ReferralCampaign|null; pace_group: string | null; weekly_target: number; pace_completed_count: number; measurement_period: 'weekly'|'monthly'; is_active: boolean; registered_at: string;
@@ -24,11 +24,12 @@ type HistoryCategory = {
   lessons: { id: number; title: string; is_published: boolean; is_completed: boolean; progress_percentage: number; last_watched_at: string | null }[];
 };
 type CategoryOption = { id: number; name: string; is_active: boolean; deleted_at: string | null };
+type BatchOption = { id: number; name: string; deleted_at: string | null };
 
 const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content || '';
-const students = ref<StudentPage | null>(null), categories = ref<CategoryOption[]>([]), paceGroups = ref<PaceOption[]>([]);
+const students = ref<StudentPage | null>(null), categories = ref<CategoryOption[]>([]), paceGroups = ref<PaceOption[]>([]), batches = ref<BatchOption[]>([]), guideGroups = ref<string[]>([]), guideRegions = ref<string[]>([]);
 const referrers=ref<Referrer[]>([]), referralCampaigns=ref<ReferralCampaign[]>([]), perPage=ref(25), chosenReferrer=ref(''), selectedReferrerId=ref(''), selectedCampaignId=ref(''), referralSaving=ref(false), referralNotice=ref('');
-const search = ref(''), categoryId = ref(''), paceGroup = ref('');
+const search = ref(''), categoryId = ref(''), paceGroup = ref(''), batchId = ref(''), guideGroup = ref(''), guideRegion = ref('');
 const loading = ref(false), error = ref(''), detailLoading = ref(false), detailError = ref(''), selectedStudent = ref<StudentDetails | null>(null);
 const updatingPassword = ref(false), resettingPassword = ref(false), passwordNotice = ref('');
 const editingProfile = ref(false), savingProfile = ref(false), profileDraft = ref({real_name:'',email:'',country:'',address:'',phone_country_code:'',phone_number:'',who_invited:''});
@@ -51,12 +52,18 @@ async function loadStudents(page = 1) {
     if (search.value.trim()) params.set('search', search.value.trim());
     if (categoryId.value) params.set('category_id', categoryId.value);
     if (paceGroup.value) params.set('pace_group', paceGroup.value);
+    if (batchId.value) params.set('batch_id', batchId.value);
+    if (guideGroup.value) params.set('guide_group', guideGroup.value);
+    if (guideRegion.value) params.set('guide_region', guideRegion.value);
     const response = await fetch(`/api/admin/students?${params}`, { credentials: 'same-origin', headers: csrfHeaders() });
     const body = await response.json();
     if (!response.ok) throw new Error(body.message || 'Student list could not be loaded.');
     students.value = body.students;
     categories.value = body.categories;
     paceGroups.value = body.pace_groups;
+    batches.value = body.batches || [];
+    guideGroups.value = body.guide_groups || [];
+    guideRegions.value = body.guide_regions || [];
     referrers.value = body.referrers || [];
     referralCampaigns.value = body.campaigns || [];
     targetDrafts.value = Object.fromEntries(paceGroups.value.map(group => [group.value, group.minimum_completed_lessons]));
@@ -91,6 +98,7 @@ function scheduleSearch() {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = setTimeout(() => void loadStudents(1), 250);
 }
+function resetStudentFilters() { search.value = ''; categoryId.value = ''; paceGroup.value = ''; batchId.value = ''; guideGroup.value = ''; guideRegion.value = ''; void loadStudents(1); }
 
 async function viewStudent(id: number) {
   detailLoading.value = true;
@@ -218,16 +226,20 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
         <label class="student-search"><Search :size="17" /><input v-model="search" type="search" placeholder="Search name, email, or pseudocode" aria-label="Search students" @input="scheduleSearch"></label>
         <label class="student-filter">Category<select v-model="categoryId" @change="loadStudents(1)"><option value="">All categories</option><option v-for="category in categories" :key="category.id" :value="String(category.id)">{{ category.name }}{{ category.deleted_at ? ' (archived)' : category.is_active ? '' : ' (unavailable)' }}</option></select></label>
         <label class="student-filter">Pace group<select v-model="paceGroup" @change="loadStudents(1)"><option value="">All pace groups</option><option v-for="option in paceGroups" :key="option.value" :value="option.value">{{ option.label }}</option><option value="not_grouped">Not Yet Grouped</option></select></label>
+        <label class="student-filter">Batch<select v-model="batchId" @change="loadStudents(1)"><option value="">All batches</option><option value="none">Unassigned</option><option v-for="batch in batches" :key="batch.id" :value="String(batch.id)">{{ batch.name }}{{ batch.deleted_at ? ' (Archived)' : '' }}</option></select></label>
+        <label class="student-filter">Guide Group<select v-model="guideGroup" @change="loadStudents(1)"><option value="">All Groups</option><option value="unassigned">Unassigned</option><option v-for="group in guideGroups" :key="group" :value="group">{{ group }}</option></select></label>
+        <label class="student-filter">Guide Region<select v-model="guideRegion" @change="loadStudents(1)"><option value="">All Regions</option><option value="unassigned">Unassigned</option><option v-for="region in guideRegions" :key="region" :value="region">{{ region }}</option></select></label>
+        <button class="secondary-button" type="button" @click="resetStudentFilters">Clear filters</button>
       </div>
       <div class="bulk-toolbar"><label><input type="checkbox" :checked="allSelected" @change="toggleAll"> Select all on this page</label><span>{{ selectedIds.length }} selected</span><label v-if="selectedIds.length">Set referrer<select v-model="chosenReferrer"><option value="">Unassigned · remove referrer</option><option v-for="referrer in referrers" :key="referrer.id" :value="String(referrer.id)">{{ referrer.name }} · {{ referrer.role }}</option></select></label><button v-if="selectedIds.length" class="secondary-button" :disabled="referralSaving" @click="assignSelectedReferrer">{{ referralSaving?'Updating…':'Apply referrer' }}</button><button class="secondary-button" :disabled="!selectedIds.length" @click="exportSelected('export')">Export to Excel</button><button class="secondary-button" :disabled="!selectedIds.length" @click="exportSelected('print')">Print forms / Save PDF</button></div>
       <p v-if="referralNotice" class="student-success" role="status">{{ referralNotice }}</p>
       <p v-if="error" class="student-error" role="alert">{{ error }}</p>
       <div class="student-table-wrap">
         <table class="student-table">
-          <thead><tr><th scope="col">Select</th><th scope="col">Student</th><th scope="col">Pseudocode</th><th scope="col">Current category</th><th scope="col">Progress</th><th scope="col">Pace group</th><th scope="col">Guide / Referral source</th><th scope="col">Registered</th><th scope="col">Enrollment form</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
+          <thead><tr><th scope="col">Select</th><th scope="col">Student</th><th scope="col">Pseudocode</th><th scope="col">Current category</th><th scope="col">Progress</th><th scope="col">Pace group</th><th scope="col">Guide / Referral source</th><th scope="col">Guide Group</th><th scope="col">Guide Region</th><th scope="col">Registered</th><th scope="col">Enrollment form</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
           <tbody>
-            <tr v-if="loading"><td colspan="11" class="student-table-message">Loading students…</td></tr>
-            <tr v-else-if="!currentStudents.length"><td colspan="11" class="student-table-message">No students match these filters.</td></tr>
+            <tr v-if="loading"><td colspan="13" class="student-table-message">Loading students…</td></tr>
+            <tr v-else-if="!currentStudents.length"><td colspan="13" class="student-table-message">No students match these filters.</td></tr>
             <tr v-for="student in currentStudents" v-else :key="student.id">
               <td><input v-model="selectedIds" type="checkbox" :value="student.id" :aria-label="`Select ${student.name}`"></td>
               <td><strong>{{ student.name }}</strong><small>{{ student.email }}</small></td>
@@ -236,6 +248,7 @@ onMounted(() => {void loadStudents();void loadEnrollmentSettings()});
               <td><span>{{ student.progress.completed_lessons }} / {{ student.progress.total_lessons }} lessons</span><div class="student-progress-track"><span :style="{ width: `${student.progress.percentage}%` }"></span></div></td>
               <td>{{ paceLabel(student.pace_group) }}<small>{{ student.pace_completed_count }} completed {{ periodLabel(student.measurement_period) }}</small></td>
               <td>{{ student.referrer?.name || 'No guide assigned' }}<small v-if="student.referrer">Guide · {{ student.referrer.role }} · {{ student.referrer.email }}</small><small v-if="student.referral_campaign">Promotional link · {{ student.referral_campaign.name }}</small></td>
+              <td>{{ student.referrer?.user_group || '—' }}</td><td>{{ student.referrer?.region || '—' }}</td>
               <td>{{ formatDate(student.registered_at) }}</td>
               <td><button class="student-view-button" @click="viewEnrollment(student.id)">{{ (student.enrollment_status||'not_started').replace('_',' ') }}</button><small>{{ formatDate(student.enrollment_submitted_at||null) }}</small></td>
               <td><span class="student-status" :class="student.is_active ? 'active' : 'inactive'">{{ student.is_active ? 'Active' : 'Inactive' }}</span></td>

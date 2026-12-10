@@ -11,7 +11,7 @@ use LogicException;
 class User extends Authenticatable
 {
     use HasFactory, Notifiable;
-    protected $fillable = ['name', 'email', 'password', 'role', 'pace_group', 'is_active', 'promotion_access', 'country', 'address', 'phone_country_code', 'phone_number', 'who_invited'];
+    protected $fillable = ['name', 'email', 'password', 'role', 'pace_group', 'is_active', 'promotion_access', 'country', 'address', 'phone_country_code', 'phone_number', 'who_invited', 'user_group', 'region'];
     protected $hidden = ['password', 'remember_token', 'pseudocode', 'pace_group', 'is_active'];
     protected function casts(): array { return ['email_verified_at' => 'datetime', 'password' => 'hashed', 'is_active' => 'boolean', 'is_learner' => 'boolean', 'promotion_access' => 'boolean', 'must_change_password' => 'boolean']; }
     public function scopeLearners($query) { return $query->where('is_learner', true); }

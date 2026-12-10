@@ -116,6 +116,7 @@ Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function 
     Route::put('/students/{student}/referral-campaign', [App\Http\Controllers\AdminReferralController::class, 'assignCampaign'])->whereNumber('student');
     Route::put('/students/referrers/bulk', [App\Http\Controllers\AdminReferralController::class, 'bulkAssign']);
     Route::get('/accounts', [App\Http\Controllers\AdminReferralController::class, 'accounts']);
+    Route::put('/accounts/{account}/profile-fields', [App\Http\Controllers\AdminReferralController::class, 'updateProfileFields'])->whereNumber('account');
     Route::patch('/accounts/{account}/promotion-access', [App\Http\Controllers\AdminReferralController::class, 'setPromotionAccess'])->whereNumber('account');
     Route::patch('/accounts/{account}/role', [App\Http\Controllers\AdminReferralController::class, 'changeRole'])->whereNumber('account');
     Route::post('/accounts/{account}/password/reset', [App\Http\Controllers\AdminReferralController::class, 'resetAccountPassword'])->whereNumber('account');
