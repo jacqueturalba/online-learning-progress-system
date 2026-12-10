@@ -16,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 
 class AdminReportController extends Controller
 {
-    private const REPORTS = ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'transfers', 'meeting_attendance', 'members'];
+    private const REPORTS = ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'pace_report', 'transfers', 'meeting_attendance', 'members'];
 
     public function __invoke(Request $request)
     {
@@ -35,6 +35,11 @@ class AdminReportController extends Controller
             'pace_group' => ['nullable', 'string', 'max:16'],
             'search' => ['nullable', 'string', 'max:120'],
             'columns' => ['nullable', 'string', 'max:1000'],
+            'pace_filter' => ['nullable', 'in:A,B,C,D,not_started,no_access'],
+            'sort' => ['nullable', 'in:student_name,completed_lessons,progress_percentage,last_activity,pace_group,pace_status'],
+            'direction' => ['nullable', 'in:asc,desc'],
+            'member_group' => ['nullable', 'string', 'max:100'],
+            'member_region' => ['nullable', 'string', 'max:100'],
         ]);
 
         if (isset($filters['pace_group']) && $filters['pace_group'] !== 'none'
@@ -42,13 +47,34 @@ class AdminReportController extends Controller
             throw ValidationException::withMessages(['pace_group' => 'Choose a valid pace group or No Pace Group.']);
         }
 
-        $this->constrainBatchDateRange($filters);
+        if ($filters['report'] !== 'pace_report') {
+            $this->constrainBatchDateRange($filters);
+        }
         if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) {
             throw ValidationException::withMessages(['date_to' => 'The end date must be on or after the start date.']);
         }
 
         if ($filters['report'] === 'transfers') {
             return app(AdminTransferAnalysisController::class)->index($request);
+        }
+
+        if ($filters['report'] === 'pace_report') {
+            $data = app(\App\Services\PaceReportService::class)->report($request->user(), false, $filters);
+            $columns = [
+                ['key' => 'student_name', 'label' => 'Student'], ['key' => 'student_id', 'label' => 'Student ID', 'type' => 'number'],
+                ['key' => 'pseudocode', 'label' => 'Pseudocode'], ['key' => 'batch_name', 'label' => 'Current batch'],
+                ['key' => 'completed_lessons', 'label' => 'Completed lessons', 'type' => 'number'],
+                ['key' => 'progress_percentage', 'label' => 'Progress percent', 'type' => 'number'],
+                ['key' => 'pace_status', 'label' => 'Pace group'], ['key' => 'period_completed_lessons', 'label' => 'Completed in date range', 'type' => 'number'],
+                ['key' => 'last_activity', 'label' => 'Last activity in date range', 'type' => 'date'], ['key' => 'historical_last_activity', 'label' => 'Historical last activity', 'type' => 'date'],
+            ];
+            if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('pace-report.csv', $columns, $data['all_rows']);
+            if (($filters['format'] ?? null) === 'xlsx') return app(ReportXlsxExporter::class)->download('pace-report.xlsx', 'Pace Report', $columns, $data['all_rows'], [
+                'Batch ID' => $filters['batch_id'] ?? 'All', 'Pace filter' => $filters['pace_filter'] ?? 'All',
+                'Search' => $filters['search'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All',
+            ], $data['summary']);
+            return response()->json(['report' => 'pace_report', 'rows' => $data['rows'], 'summary' => $data['summary'],
+                'filters' => ['batches' => $data['batches'], 'categories' => [], 'lessons' => [], 'pace_groups' => []]]);
         }
 
         if ($filters['report'] === 'meeting_attendance') {
@@ -87,16 +113,30 @@ class AdminReportController extends Controller
         }
 
         if ($filters['report'] === 'members') {
-            $members = DB::table('users')->where('role', 'member')->orderBy('name')->orderBy('id')
-                ->select(['id', 'name', 'email', 'serial_no', 'created_at'])
+            $members = DB::table('users')->where('role', 'member')
+                ->when(trim((string) ($filters['search'] ?? '')) !== '', function ($query) use ($filters): void {
+                    $term = '%'.trim($filters['search']).'%';
+                    $query->where(fn ($search) => $search->where('name', 'like', $term)->orWhere('email', 'like', $term)->orWhere('serial_no', 'like', $term));
+                })
+                ->when(isset($filters['member_group']), function ($query) use ($filters): void {
+                    $filters['member_group'] === 'none' ? $query->where(fn ($q) => $q->whereNull('user_group')->orWhere('user_group', '')) : $query->where('user_group', $filters['member_group']);
+                })
+                ->when(isset($filters['member_region']), function ($query) use ($filters): void {
+                    $filters['member_region'] === 'none' ? $query->where(fn ($q) => $q->whereNull('region')->orWhere('region', '')) : $query->where('region', $filters['member_region']);
+                })
+                ->orderBy('name')->orderBy('id')->select(['id', 'name', 'email', 'serial_no', 'created_at'])
+                ->selectRaw("COALESCE(NULLIF(user_group, ''), '—') as user_group, COALESCE(NULLIF(region, ''), '—') as region")
                 ->selectSub(DB::table('users as students')->selectRaw('COUNT(*)')->whereColumn('students.referred_by_member_id', 'users.id')->where('students.is_learner', true), 'invited_students');
             $memberColumns = [
                 ['key' => 'name', 'label' => 'Member'], ['key' => 'email', 'label' => 'Email'], ['key' => 'serial_no', 'label' => 'Member serial'],
+                ['key' => 'user_group', 'label' => 'Group'], ['key' => 'region', 'label' => 'Region'],
                 ['key' => 'invited_students', 'label' => 'Invited students', 'type' => 'number'], ['key' => 'created_at', 'label' => 'Created', 'type' => 'date'],
             ];
             if (($filters['format'] ?? null) === 'csv') return app(\App\Services\ReportCsvExporter::class)->download('members.csv', $memberColumns, $members->get());
             if (($filters['format'] ?? null) === 'xlsx') return app(ReportXlsxExporter::class)->download('members.xlsx', 'Members', $memberColumns, $members->get());
-            return response()->json(['report' => 'members', 'rows' => $members->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(), 'filters' => ['categories' => [], 'batches' => [], 'lessons' => [], 'meetings' => [], 'pace_groups' => []]]);
+            $groups = DB::table('users')->where('role', 'member')->whereNotNull('user_group')->where('user_group', '<>', '')->distinct()->orderBy('user_group')->pluck('user_group')->values();
+            $regions = DB::table('users')->where('role', 'member')->whereNotNull('region')->where('region', '<>', '')->distinct()->orderBy('region')->pluck('region')->values();
+            return response()->json(['report' => 'members', 'rows' => $members->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(), 'filters' => ['categories' => [], 'batches' => [], 'lessons' => [], 'meetings' => [], 'pace_groups' => [], 'member_groups' => $groups, 'member_regions' => $regions]]);
         }
 
         $query = match ($filters['report']) {
@@ -188,23 +228,39 @@ class AdminReportController extends Controller
             ->selectRaw('MAX(lp.last_watched_at) as last_activity')
             ->groupBy('lp.student_id', 'll.category_id');
 
-        $query = DB::table('student_category_progress as scp')
-            ->join('users as u', 'u.id', '=', 'scp.student_id')
-            ->join('categories as c', 'c.id', '=', 'scp.category_id')
+        $query = DB::table('users as u')
+            ->crossJoin('categories as c')
+            ->leftJoin('student_category_progress as scp', fn ($join) => $join->on('scp.student_id', '=', 'u.id')->on('scp.category_id', '=', 'c.id'))
             ->leftJoin('pace_groups as pg', 'pg.code', '=', 'u.pace_group')
-            ->leftJoinSub($completionCounts, 'cc', function ($join): void {
-                $join->on('cc.student_id', '=', 'scp.student_id')->on('cc.category_id', '=', 'scp.category_id');
+            ->leftJoin('zoom_batch_memberships as report_batch_membership', function ($join): void {
+                $join->on('report_batch_membership.student_id', '=', 'u.id')->whereNotNull('scp.started_at')
+                    ->whereRaw('report_batch_membership.joined_at <= scp.started_at')
+                    ->where(fn ($ended) => $ended->whereNull('report_batch_membership.ended_at')->orWhereRaw('report_batch_membership.ended_at > scp.started_at'));
             })
-            ->leftJoinSub(DB::table('lessons')->where('is_published', true)->select('category_id')->selectRaw('COUNT(*) as total_lessons')->groupBy('category_id'), 'lt', 'lt.category_id', '=', 'scp.category_id')
-            ->where('u.is_learner', true);
-        HistoricalBatchScope::join($query, 'scp.student_id', 'scp.started_at');
-        $this->applyCategory($query, $filters, 'scp.category_id');
-        $this->applyDates($query, $filters, 'scp.started_at');
-        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+            ->leftJoin('zoom_batches as report_batch', 'report_batch.id', '=', 'report_batch_membership.zoom_batch_id')
+            ->leftJoinSub($completionCounts, 'cc', function ($join): void {
+                $join->on('cc.student_id', '=', 'u.id')->on('cc.category_id', '=', 'c.id');
+            })
+            ->leftJoinSub(DB::table('lessons')->where('is_published', true)->select('category_id')->selectRaw('COUNT(*) as total_lessons')->groupBy('category_id'), 'lt', 'lt.category_id', '=', 'c.id')
+            ->where('u.is_learner', true)
+            ->where(fn ($eligible) => $eligible->whereExists(fn ($lesson) => $lesson->selectRaw('1')->from('lessons as eligible_lesson')->whereColumn('eligible_lesson.category_id', 'c.id')->where('eligible_lesson.is_published', true))
+                ->orWhereExists(fn ($history) => $history->selectRaw('1')->from('student_category_progress as eligible_history')->whereColumn('eligible_history.category_id', 'c.id')));
+        $this->applyCategory($query, $filters, 'c.id');
+        if (isset($filters['batch_id'])) {
+            if ($filters['batch_id'] === 'none') {
+                $query->whereNotExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')->whereColumn('roster_batch.student_id', 'u.id')->where('roster_batch.status', 'active'));
+            } else {
+                $query->whereExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')
+                    ->whereColumn('roster_batch.student_id', 'u.id')->where('roster_batch.status', 'active')->where('roster_batch.zoom_batch_id', (int) $filters['batch_id'])
+                    ->whereNotExists(fn ($newer) => $newer->selectRaw('1')->from('zoom_batch_memberships as newer_roster_batch')
+                        ->whereColumn('newer_roster_batch.student_id', 'roster_batch.student_id')->where('newer_roster_batch.status', 'active')->whereColumn('newer_roster_batch.id', '>', 'roster_batch.id')));
+            }
+        }
         $this->applyProgressFilters($query, $filters, 'category_progress');
 
         return $query->orderBy('c.sort_order')->orderBy('c.id')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
-            ->select(['scp.id', 'u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'c.name as category_name'])
+            ->selectRaw('COALESCE(scp.id, u.id * -1 - c.id) as id')
+            ->addSelect(['u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'c.name as category_name'])
             ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
             ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->selectRaw('COALESCE(cc.completed_lessons, 0) as completed_lessons')

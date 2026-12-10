@@ -55,6 +55,19 @@ class AdminProgressController extends Controller
                     ->orWhere('users.pseudocode', '=', $term)
                     ->orWhere('users.pseudocode', 'like', $term.'%'));
             })
+            ->when(isset($filters['batch_id']), function ($query) use ($filters): void {
+                if ($filters['batch_id'] === 'none') {
+                    $query->whereNotExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')
+                        ->whereColumn('roster_batch.student_id', 'users.id')->where('roster_batch.status', 'active'));
+                } else {
+                    $query->whereExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')
+                        ->whereColumn('roster_batch.student_id', 'users.id')->where('roster_batch.status', 'active')
+                        ->where('roster_batch.zoom_batch_id', (int) $filters['batch_id'])
+                        ->whereNotExists(fn ($newer) => $newer->selectRaw('1')->from('zoom_batch_memberships as newer_roster_batch')
+                            ->whereColumn('newer_roster_batch.student_id', 'roster_batch.student_id')->where('newer_roster_batch.status', 'active')
+                            ->whereColumn('newer_roster_batch.id', '>', 'roster_batch.id')));
+                }
+            })
             ->when($filters['pace_group'] ?? null, fn ($query, $pace) => $query->where('users.pace_group', $pace))
             ->select(['users.id', 'users.name', 'users.email', 'users.pseudocode', 'users.pace_group', 'pace_groups.weekly_target'])
             ->selectRaw('COALESCE(learning_summary.lessons_started, 0) as lessons_started')
@@ -173,7 +186,7 @@ class AdminProgressController extends Controller
 
     private function hasProgressFilters(array $filters): bool
     {
-        return !empty($filters['category_id']) || !empty($filters['lesson_id']) || !empty($filters['date_from']) || !empty($filters['date_to']) || !empty($filters['batch_id']);
+        return false;
     }
 
     private function studentRow(User $student): array

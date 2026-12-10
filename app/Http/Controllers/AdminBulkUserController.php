@@ -14,7 +14,7 @@ use Throwable;
 
 class AdminBulkUserController extends Controller
 {
-    private const HEADERS = ['name', 'email', 'role', 'serial_no', 'referred_by_serial_no'];
+    private const HEADERS = ['name', 'email', 'role', 'serial_no', 'referred_by_serial_no', 'group', 'region'];
 
     public function template(Request $request)
     {
@@ -32,7 +32,7 @@ class AdminBulkUserController extends Controller
         }
 
         $stream = fopen('php://temp', 'w+b');
-        fwrite($stream, "# Bulk User Upload template\r\n# Required: name, email, role. Allowed roles: student, member, admin, super_admin.\r\n# serial_no is optional for Admin/Member (blank generates it); leave blank for Student/Super Admin.\r\n# Only Super Admin may upload Admin or Super Admin accounts. Referring Admin or Member serial is optional for Students.\r\n# A temporary password is assigned from BULK_USER_DEFAULT_PASSWORD; every imported account must change it at first login.\r\n");
+        fwrite($stream, "# Bulk User Upload template\r\n# Required: name, email, role. Allowed roles: student, member, admin, super_admin.\r\n# Group and Region are optional and only apply to Member, Admin, and Super Admin rows.\r\n# serial_no is optional for Admin/Member (blank generates it); leave blank for Student/Super Admin.\r\n# Only Super Admin may upload Admin or Super Admin accounts. Referring Admin or Member serial is optional for Students.\r\n# A temporary password is assigned from BULK_USER_DEFAULT_PASSWORD; every imported account must change it at first login.\r\n");
         fputcsv($stream, self::HEADERS);
         fputcsv($stream, ['Sample Student', 'student@example.test', 'student', '', '']);
         fputcsv($stream, ['Sample Member', 'member@example.test', 'member', '', '']);
@@ -73,6 +73,8 @@ class AdminBulkUserController extends Controller
             $role = strtolower(trim($record['role'] ?? ''));
             $serial = strtoupper(trim($record['serial_no'] ?? ''));
             $referringSerial = strtoupper(trim($record['referred_by_serial_no'] ?? ''));
+            $userGroup = trim($record['group'] ?? '');
+            $region = trim($record['region'] ?? '');
             if ($name === '' || mb_strlen($name) > 120) $rowErrors[] = 'Name is required and must be at most 120 characters.';
             if (! filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 255) $rowErrors[] = 'Enter a valid email address (up to 255 characters).';
             if (! in_array($role, ['student', 'member', 'admin', 'super_admin'], true)) $rowErrors[] = 'Role must be Student, Member, Admin, or Super Admin.';
@@ -87,6 +89,8 @@ class AdminBulkUserController extends Controller
                 $rowErrors[] = 'Student and Super Admin accounts must leave serial_no blank.';
             }
             if ($referringSerial !== '' && $role !== 'student') $rowErrors[] = 'A referring Member can only be assigned to a Student row.';
+            if ($role === 'student' && ($userGroup !== '' || $region !== '')) $rowErrors[] = 'Group and Region are only available for Member, Admin, and Super Admin rows.';
+            if (mb_strlen($userGroup) > 100 || mb_strlen($region) > 100) $rowErrors[] = 'Group and Region must be at most 100 characters.';
             $referrer = null;
             if ($referringSerial !== '') {
                 $referrer = User::query()->whereIn('role', ['admin', 'member'])->where('serial_no', $referringSerial)->first();
@@ -103,16 +107,23 @@ class AdminBulkUserController extends Controller
             $duplicateInFile = collect($rowErrors)->contains(fn ($message) => str_contains($message, 'duplicated within this file'));
             $ambiguous = $emailAccount && $serialAccount && $emailAccount->id !== $serialAccount->id;
             $matched = $emailAccount ?: $serialAccount;
+            if ($matched && ($userGroup !== '' || $region !== '') && $matched->role === 'student') {
+                $rowErrors[] = 'Group and Region cannot be assigned to an existing Student account.';
+            }
             if ($ambiguous) $rowErrors[] = 'Email matches '.$emailAccount->name.' ('.$emailAccount->email.') while serial number matches '.$serialAccount->name.' ('.$serialAccount->email.'). This conflict cannot be updated safely; correct the file or skip the row.';
             $status = $rowErrors ? 'invalid' : ($matched ? 'attention' : 'ready');
             if ($ambiguous && ! $duplicateInFile && ! array_filter($rowErrors, fn ($message) => str_contains($message, 'required') || str_contains($message, 'valid email') || str_contains($message, 'Role must'))) $status = 'attention';
             $canUpdate = $status === 'attention' && ! $ambiguous && $matched && ! $duplicateInFile;
             $records[] = ['row' => $row, 'name' => $name, 'email' => $email, 'role' => $role,
+                'group' => $role === 'student' ? null : ($userGroup !== '' ? $userGroup : null),
+                'user_group' => $role === 'student' ? null : ($userGroup !== '' ? $userGroup : null), 'region' => $role === 'student' ? null : ($region !== '' ? $region : null),
                 'serial_no' => $serial !== '' ? $serial : null, 'referred_by_member_id' => $referrer?->id,
                 'status' => $status, 'messages' => array_values(array_unique($rowErrors)), 'decision' => null,
                 'can_update' => (bool) $canUpdate, 'matched_user_id' => $canUpdate ? $matched->id : null,
                 'matched_account' => $matched ? ['id' => $matched->id, 'name' => $matched->name, 'email' => $matched->email, 'role' => $matched->role, 'serial_no' => $matched->serial_no] : null,
-                'update_summary' => $canUpdate ? ['name' => ['from' => $matched->name, 'to' => $name]] : null,
+                'update_summary' => $canUpdate ? ['name' => ['from' => $matched->name, 'to' => $name],
+                    'group' => $userGroup !== '' ? ['from' => $matched->user_group, 'to' => $userGroup] : null,
+                    'region' => $region !== '' ? ['from' => $matched->region, 'to' => $region] : null] : null,
             ];
         }
 
@@ -160,7 +171,7 @@ class AdminBulkUserController extends Controller
         $password = Hash::make((string) config('bulk_users.default_password'));
         $results = [];
         foreach ($records as $record) {
-            $result = ['row' => $record['row'], 'name' => $record['name'], 'email' => $record['email'], 'status' => '', 'message' => ''];
+            $result = ['row' => $record['row'], 'name' => $record['name'], 'email' => $record['email'], 'group' => $record['group'] ?? null, 'region' => $record['region'] ?? null, 'status' => '', 'message' => ''];
             if ($record['status'] === 'invalid') {
                 $result['status'] = 'skipped'; $result['message'] = implode(' ', $record['messages']); $results[] = $result; continue;
             }
@@ -175,18 +186,30 @@ class AdminBulkUserController extends Controller
                     DB::transaction(function () use ($record): void {
                         $existing = User::query()->lockForUpdate()->find($record['matched_user_id']);
                         if (! $existing) throw new \RuntimeException('The matched account is no longer available.');
+                        if (($record['user_group'] ?? null) !== null || ($record['region'] ?? null) !== null) {
+                            if (! in_array($existing->role, ['member', 'admin', 'super_admin'], true)) {
+                                throw new \RuntimeException('Group and Region cannot be assigned to a Student account.');
+                            }
+                        }
                         $emailMatch = User::query()->whereRaw('LOWER(email) = ?', [$record['email']])->value('id');
                         $serialMatch = $record['serial_no'] ? User::query()->where('serial_no', $record['serial_no'])->value('id') : null;
                         if (($emailMatch && (int) $emailMatch !== $existing->id) || ($serialMatch && (int) $serialMatch !== $existing->id)) throw new \RuntimeException('The row now matches more than one account. Correct the file and upload it again.');
                         if ((int) ($emailMatch ?: $serialMatch) !== $existing->id) throw new \RuntimeException('The matched account changed after preview. Review a fresh preview.');
-                        $existing->forceFill(['name' => $record['name']])->save();
+                        $changes = ['name' => $record['name']];
+                        if (in_array($record['role'], ['member', 'admin', 'super_admin'], true)) {
+                            if (!empty($record['user_group'])) $changes['user_group'] = $record['user_group'];
+                            if (!empty($record['region'])) $changes['region'] = $record['region'];
+                        }
+                        $existing->forceFill($changes)->save();
                     });
-                    $result['status'] = 'updated'; $result['message'] = 'Updated name only. Email, serial number, role, password, learning history, and referral history were kept.';
+                    $result['status'] = 'updated'; $result['message'] = 'Updated the supplied profile values. Email, serial number, role, password, learning history, and referral history were kept.';
                 } else {
                     $user = DB::transaction(function () use ($record, $password): User {
                         if (User::query()->whereRaw('LOWER(email) = ?', [$record['email']])->exists()) throw new \RuntimeException('This email was assigned after preview. Review a fresh preview.');
                         if ($record['serial_no'] && User::query()->where('serial_no', $record['serial_no'])->exists()) throw new \RuntimeException('This serial number was assigned after preview. Review a fresh preview.');
-                        $user = User::create(['name' => $record['name'], 'email' => $record['email'], 'role' => $record['role'], 'password' => $password]);
+                        $user = User::create(['name' => $record['name'], 'email' => $record['email'], 'role' => $record['role'], 'password' => $password,
+                            'user_group' => $record['role'] === 'student' ? null : ($record['user_group'] ?? null),
+                            'region' => $record['role'] === 'student' ? null : ($record['region'] ?? null)]);
                         $user->forceFill(['serial_no' => $record['serial_no'] ?? $user->serial_no, 'must_change_password' => true])->save();
                         if ($user->is_learner && $record['referred_by_member_id']) {
                             $referrerStillValid = User::query()->whereKey($record['referred_by_member_id'])->whereIn('role', ['admin', 'member'])->exists();
@@ -197,6 +220,7 @@ class AdminBulkUserController extends Controller
                     });
                     $result['status'] = 'imported'; $result['message'] = 'Account created.';
                     $result['email'] = $user->email; $result['role'] = $user->role; $result['serial_no'] = $user->serial_no;
+                    $result['group'] = $user->user_group; $result['region'] = $user->region;
                 }
             } catch (Throwable $exception) {
                 $result['status'] = 'failed';
@@ -223,6 +247,7 @@ class AdminBulkUserController extends Controller
         abort_unless(is_array($summary), 404, 'Import results are no longer available.');
         return app(\App\Services\ReportCsvExporter::class)->download('bulk-user-import-results.csv', [
             ['key' => 'row', 'label' => 'File row'], ['key' => 'name', 'label' => 'Name'], ['key' => 'email', 'label' => 'Email'],
+            ['key' => 'group', 'label' => 'Group'], ['key' => 'region', 'label' => 'Region'],
             ['key' => 'role', 'label' => 'Role'], ['key' => 'status', 'label' => 'Result'], ['key' => 'message', 'label' => 'Details'],
         ], $summary['results']);
     }
@@ -270,7 +295,7 @@ class AdminBulkUserController extends Controller
         foreach ($rows as $index => $row) {
             $values = array_map(fn ($value) => strtolower(trim((string) $value)), $row['values'] ?? []);
             if (isset($values[0]) && str_starts_with($values[0], '#')) continue;
-            $aliases = ['serial number' => 'serial_no', 'serial no' => 'serial_no', 'referring member serial no' => 'referred_by_serial_no', 'referring member serial number' => 'referred_by_serial_no'];
+        $aliases = ['serial number' => 'serial_no', 'serial no' => 'serial_no', 'referring member serial no' => 'referred_by_serial_no', 'referring member serial number' => 'referred_by_serial_no', 'user group' => 'group'];
             $headers = array_map(fn ($header) => $aliases[$header] ?? str_replace(' ', '_', $header), $values);
             if (in_array('name', $headers, true) && in_array('email', $headers, true) && in_array('role', $headers, true)) {
                 if (count(array_intersect(self::HEADERS, $headers)) !== count(array_unique(array_intersect(self::HEADERS, $headers)))) {

@@ -97,11 +97,11 @@ def make_template():
         ['Only super_admin may import admin or super_admin accounts. Set referred_by_serial_no only for an explicitly attributed student.'],
         ['The server assigns the configured temporary password. Imported users must change it at first sign-in.'],
         [],
-        ['name', 'email', 'role', 'serial_no', 'referred_by_serial_no'],
-        ['Sample Student', 'student@example.test', 'student', '', ''],
-        ['Sample Member', 'member@example.test', 'member', '', ''],
-        ['Sample Admin', 'admin@example.test', 'admin', '', ''],
-        ['Sample Super Admin', 'super-admin@example.test', 'super_admin', '', ''],
+        ['name', 'email', 'role', 'serial_no', 'referred_by_serial_no', 'group', 'region'],
+        ['Sample Student', 'student@example.test', 'student', '', '', '', ''],
+        ['Sample Member', 'member@example.test', 'member', '', '', 'MDM', 'North'],
+        ['Sample Admin', 'admin@example.test', 'admin', '', '', '', ''],
+        ['Sample Super Admin', 'super-admin@example.test', 'super_admin', '', '', '', ''],
     ]
     sheet = ET.Element(f'{MAIN}worksheet')
     data = ET.SubElement(sheet, f'{MAIN}sheetData')

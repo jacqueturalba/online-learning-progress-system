@@ -986,3 +986,7 @@ form.student-profile-edit input {
 .generated-subtitles-button, .generated-subtitles-button:hover:not(:disabled) { background: #198754; color: #fff; }
 .subtitle-generation-spinner { display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.45em; vertical-align: -0.08em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: subtitle-generation-spin .7s linear infinite; }
 @keyframes subtitle-generation-spin { to { transform: rotate(360deg); } }
+.bulk-toolbar label {
+    padding: 10px;
+}
+.pace-report-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;margin:1rem 0}.pace-report-summary article{display:grid;gap:.35rem;padding:1rem;border:1px solid #dce7ed;border-radius:12px;background:#f7fafb}.pace-report-summary span{color:#536976;font-size:.85rem}.pace-report-summary b{color:#075c78;font-size:1.45rem}.pace-sort-button{border:0;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0}.pace-sort-button:hover{text-decoration:underline}@media(max-width:760px){.pace-report-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}

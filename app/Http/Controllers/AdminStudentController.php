@@ -27,11 +27,14 @@ class AdminStudentController extends Controller
             'search' => ['nullable', 'string', 'max:120'],
             'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'pace_group' => ['nullable', Rule::in(['A', 'B', 'C', 'D', 'not_grouped'])],
+            'batch_id' => ['nullable', 'string', 'regex:/^(none|[1-9][0-9]*)$/'],
+            'guide_group' => ['nullable', 'string', 'max:100'],
+            'guide_region' => ['nullable', 'string', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', Rule::in([25, 50, 100, 500])],
         ]);
 
-        $query = User::query()->where('is_learner', true)->with(['paceGroup', 'referredByMember:id,name,email,role,serial_no', 'referralCampaign'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
+        $query = User::query()->where('is_learner', true)->with(['paceGroup', 'referredByMember:id,name,email,role,serial_no,user_group,region', 'referralCampaign'])->with(['enrollmentForms' => fn ($forms) => $forms->orderByDesc('revision')->limit(1)])
             ->with(['categoryProgress' => fn ($progress) => $progress->with('category')->orderByDesc('updated_at')->orderByDesc('id')]);
 
         if ($search = trim($filters['search'] ?? '')) {
@@ -48,6 +51,35 @@ class AdminStudentController extends Controller
         if (isset($filters['pace_group'])) {
             if ($filters['pace_group'] === 'not_grouped') $query->whereNull('pace_group');
             else $query->where('pace_group', $filters['pace_group']);
+        }
+
+        foreach (['guide_group' => 'user_group', 'guide_region' => 'region'] as $filterKey => $profileColumn) {
+            if (! isset($filters[$filterKey])) continue;
+            if ($filters[$filterKey] === 'unassigned') {
+                $query->where(function (Builder $students) use ($profileColumn): void {
+                    $students->whereNull('referred_by_member_id')->orWhereHas('referredByMember', fn (Builder $guide) => $guide->whereNull($profileColumn)->orWhere($profileColumn, ''));
+                });
+            } else {
+                $query->whereHas('referredByMember', fn (Builder $guide) => $guide->where($profileColumn, $filters[$filterKey]));
+            }
+        }
+
+        if (isset($filters['batch_id'])) {
+            if ($filters['batch_id'] === 'none') {
+                $query->whereNotExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as unassigned_student_batch')
+                    ->whereColumn('unassigned_student_batch.student_id', 'users.id')->where('unassigned_student_batch.status', 'active'));
+            } else {
+                $query->whereExists(function ($membership) use ($filters): void {
+                    $membership->selectRaw('1')->from('zoom_batch_memberships as active_student_batch')
+                        ->whereColumn('active_student_batch.student_id', 'users.id')->where('active_student_batch.status', 'active')
+                        ->where('active_student_batch.zoom_batch_id', (int) $filters['batch_id'])
+                        ->whereNotExists(function ($newer) {
+                            $newer->selectRaw('1')->from('zoom_batch_memberships as newer_student_batch')
+                                ->whereColumn('newer_student_batch.student_id', 'active_student_batch.student_id')
+                                ->where('newer_student_batch.status', 'active')->whereColumn('newer_student_batch.id', '>', 'active_student_batch.id');
+                        });
+                });
+            }
         }
 
         $students = $query->orderByDesc('created_at')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
@@ -78,7 +110,7 @@ class AdminStudentController extends Controller
                 'name' => $student->name,
                 'email' => $student->email,
                 'who_invited' => $student->who_invited,
-                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'email' => $student->referredByMember->email, 'role' => $student->referredByMember->role] : null,
+                'referrer' => $student->referredByMember ? ['id' => $student->referredByMember->id, 'name' => $student->referredByMember->name, 'email' => $student->referredByMember->email, 'role' => $student->referredByMember->role, 'user_group' => $student->referredByMember->user_group, 'region' => $student->referredByMember->region] : null,
                 'referral_campaign' => $this->referralCampaignData($student->referralCampaign),
                 'pseudocode' => $student->pseudocode,
                 'pace_group' => $student->pace_group,
@@ -99,7 +131,14 @@ class AdminStudentController extends Controller
             'categories' => Category::withTrashed()->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'is_active', 'deleted_at']),
             'pace_groups' => app(AdminPaceGroupController::class)->options(),
             'referrers' => User::query()->whereIn('role', ['member', 'admin', 'super_admin'])->where('is_active', true)->orderBy('role')->orderBy('name')->get(['id', 'name', 'email', 'role', 'serial_no']),
+            'guide_groups' => DB::table('users as student_guides')->join('users as students', 'students.referred_by_member_id', '=', 'student_guides.id')
+                ->where('students.is_learner', true)->whereIn('student_guides.role', ['member', 'admin', 'super_admin'])->whereNotNull('student_guides.user_group')->where('student_guides.user_group', '<>', '')
+                ->distinct()->orderBy('student_guides.user_group')->pluck('student_guides.user_group')->values(),
+            'guide_regions' => DB::table('users as student_guides')->join('users as students', 'students.referred_by_member_id', '=', 'student_guides.id')
+                ->where('students.is_learner', true)->whereIn('student_guides.role', ['member', 'admin', 'super_admin'])->whereNotNull('student_guides.region')->where('student_guides.region', '<>', '')
+                ->distinct()->orderBy('student_guides.region')->pluck('student_guides.region')->values(),
             'campaigns' => $this->campaignOptions(),
+            'batches' => \App\Models\ZoomBatch::withTrashed()->orderBy('name')->get(['id', 'name', 'deleted_at']),
         ]);
     }
 
