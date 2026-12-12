@@ -58,10 +58,11 @@ Route::put('/api/lessons/{lesson}/realization-questions', [App\Http\Controllers\
 Route::post('/api/lesson-milestone-response', [LearningController::class, 'submitMilestoneResponse'])->middleware(['auth', 'role:student', 'throttle:5,1']);
 Route::prefix('/admin')->middleware(['auth', 'role:admin'])->group(function () {
     Route::get('/{section?}', fn () => view('app'))
-        ->whereIn('section', ['dashboard', 'students', 'users', 'accounts', 'categories', 'lessons', 'zoom', 'progress', 'realizations', 'reports', 'settings'])
+        ->whereIn('section', ['dashboard', 'students', 'users', 'accounts', 'categories', 'lessons', 'zoom', 'progress', 'realizations', 'reports', 'access-log', 'settings'])
         ->name('admin.section');
 });
 Route::prefix('/api/admin')->middleware(['auth', 'role:admin'])->group(function () {
+    Route::get('/access-logs', [App\Http\Controllers\AdminUserAccessLogController::class, 'index']);
     Route::get('/lessons/{lesson}/subtitle-tracks', [App\Http\Controllers\AdminSubtitleTrackController::class, 'index']);
     Route::post('/lessons/{lesson}/subtitle-tracks', [App\Http\Controllers\AdminSubtitleTrackController::class, 'upload']);
     Route::post('/lessons/{lesson}/subtitle-tracks/finalize/{language}', [App\Http\Controllers\AdminSubtitleTrackController::class, 'finalizeAI'])->whereIn('language', ['en', 'fil']);
