@@ -30,6 +30,7 @@ class AdminDashboardController extends Controller
         $referral = in_array($account->role, ['admin', 'super_admin'], true) && filled($account->referral_code) ? [
             'serial_no' => $account->serial_no,
             'referral_url' => url('/register?ref='.rawurlencode($account->referral_code)),
+            'short_url' => app(\App\Services\ReferralShortLinkService::class)->forUser($account),
         ] : null;
 
         return response()->json([

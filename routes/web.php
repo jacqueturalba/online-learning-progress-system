@@ -6,6 +6,10 @@ use Illuminate\Support\Facades\Route;
 
 /*Route::get('/', fn () => view('app'));*/
 Route::redirect('/', '/login');
+Route::get('/r/{shortCode}', [App\Http\Controllers\ReferralShortLinkController::class, 'redirect'])
+    ->where('shortCode', '[a-z0-9]{12}')->name('referrals.short');
+Route::get('/r/{shortCode}', [App\Http\Controllers\ReferralShortLinkController::class, 'redirect'])
+    ->where('shortCode', '[a-z0-9]{12}')->name('referrals.short');
 Route::get('/login', fn () => view('app'))->name('login');
 Route::get('/register', function (Illuminate\Http\Request $request) {
     if ($request->exists('ref')) {

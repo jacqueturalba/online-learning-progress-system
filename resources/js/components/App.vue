@@ -29,7 +29,7 @@ type Lesson = { id: number; title: string; description?: string; thumbnail_url?:
 type LessonMilestone = { lesson_title: string; message: string; image_url: string | null; scheduled_at: string; response_submitted: boolean; response: string | null; join_url: string | null };
 type Category = { id: number; name: string; description?: string; thumbnail_url?: string | null; background_color?: string | null; total_lessons: number; completed_lessons: number; progress_percentage: number; lessons: Lesson[] };
 type AdminDashboard = {
-  referral: { serial_no: string | null; referral_url: string } | null;
+  referral: { serial_no: string | null; referral_url: string; short_url: string } | null;
   total_students: number;
   active_students: number;
   total_lessons: number;

@@ -26,10 +26,11 @@ class MemberPortalController extends Controller
             ->orderByDesc('last_activity')->orderBy('name')->limit(100)->get(['id', 'name', 'created_at']);
         $active = (clone $students)->whereHas('lessonProgress', fn ($query) => $query->where('last_watched_at', '>=', $activitySince))->count();
         $referralUrl = url('/register?ref='.rawurlencode($member->referral_code));
+        $shortReferralUrl = app(\App\Services\ReferralShortLinkService::class)->forUser($member);
 
         return response()->json([
             'member' => ['id' => $member->id, 'name' => $member->name, 'serial_no' => $member->serial_no,
-                'referral_code' => $member->referral_code, 'referral_url' => $referralUrl],
+                'referral_code' => $member->referral_code, 'referral_url' => $referralUrl, 'short_url' => $shortReferralUrl],
             'summary' => ['invited_students' => (clone $students)->count(), 'active_students_30_days' => $active,
                 'completed_lessons' => $completed],
             'students' => $recent->map(fn ($student) => ['id' => $student->id, 'name' => $student->name,
