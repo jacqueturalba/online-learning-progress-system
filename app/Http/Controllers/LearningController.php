@@ -139,45 +139,28 @@ class LearningController extends Controller
         return $this->streamLessonVideo($request, $lesson, $this->playbackCacheKey($playbackToken));
     }
 
-    public function memberStudentView(Request $request)
+    public function startMemberExperience(Request $request, Lesson $lesson)
     {
         abort_unless($request->user()->role === 'member', 403);
-        $data = $this->index($request)->getData(true);
-        foreach ($data['categories'] as &$category) {
-            foreach ($category['lessons'] as &$lesson) {
-                $lesson['progress'] = null;
-                $lesson['realization_submitted'] = false;
-                $lesson['realization_questions'] = null;
-                $lesson['realization_text'] = null;
-            }
-            unset($lesson);
-        }
-        unset($category);
-        $data['milestone'] = null;
-        $data['enrollment'] = ['eligible' => false, 'requirement_enabled' => false, 'category_name' => null, 'lesson_number' => 0, 'status' => 'not_started', 'revision_reason' => null];
-        return response()->json($data, 200, ['Cache-Control' => 'private, no-store']);
-    }
-
-    public function startMemberPreview(Request $request, Lesson $lesson)
-    {
-        abort_unless($request->user()->role === 'member', 403);
+        abort_unless($request->user()->is_learner, 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed(), 404);
         abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id, true), 404);
         abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
         $token = Str::random(64);
         $expiresAt = now()->addMinutes($this->playbackSessionMinutes());
-        $cacheKey = 'member-preview:'.$request->user()->id.':'.$token;
+        $cacheKey = 'member-experience:'.$request->user()->id.':'.$token;
         $sessionHash = hash_hmac('sha256', $request->session()->token(), config('app.key'));
         Cache::put($cacheKey, ['member_id' => $request->user()->id, 'lesson_id' => $lesson->id, 'session_hash' => $sessionHash, 'expires_at' => $expiresAt->timestamp], $expiresAt);
-        return response()->json(['video_url' => url('/api/member/lessons/'.$lesson->id.'/video?preview='.$token), 'expires_in_seconds' => $expiresAt->diffInSeconds(now())], 200, ['Cache-Control' => 'private, no-store']);
+        return response()->json(['video_url' => url('/api/member/lessons/'.$lesson->id.'/experience-video?experience='.$token), 'expires_in_seconds' => $expiresAt->diffInSeconds(now())], 200, ['Cache-Control' => 'private, no-store']);
     }
 
-    public function memberPreviewVideo(Request $request, Lesson $lesson)
+    public function memberExperienceVideo(Request $request, Lesson $lesson)
     {
         abort_unless($request->user()->role === 'member', 403);
-        $token = (string) $request->query('preview');
+        abort_unless($request->user()->is_learner, 403);
+        $token = (string) $request->query('experience');
         abort_unless(preg_match('/^[A-Za-z0-9]{64}$/', $token), 403);
-        $cacheKey = 'member-preview:'.$request->user()->id.':'.$token;
+        $cacheKey = 'member-experience:'.$request->user()->id.':'.$token;
         $session = Cache::get($cacheKey);
         abort_unless(is_array($session) && ($session['expires_at'] ?? 0) > now()->timestamp
             && (int) ($session['lesson_id'] ?? 0) === $lesson->id

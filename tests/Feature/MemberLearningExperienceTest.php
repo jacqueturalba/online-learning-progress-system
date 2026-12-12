@@ -5,6 +5,7 @@ use App\Models\Lesson;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
 
@@ -29,6 +30,30 @@ it('serves the shared learner data shape to a member from isolated experience re
         ->assertJsonPath('categories.0.lessons.0.id', $lesson->id)
         ->assertJsonPath('categories.0.lessons.0.is_unlocked', true)
         ->assertJsonPath('categories.0.lessons.0.progress', null);
+});
+
+it('redirects the former Student View entry to the full Member workspace and serves authorized video playback', function () {
+    $this->withoutVite();
+    Storage::fake('local');
+    $member = memberExperienceAccount('member-video@example.test');
+    $category = Category::create(['name' => 'Member video course', 'sort_order' => 1, 'is_active' => true]);
+    $lesson = memberExperienceLesson($category);
+    $lesson->update(['video_path' => 'lessons/member-experience.mp4']);
+    Storage::disk('local')->put('lessons/member-experience.mp4', str_repeat('v', 2048));
+
+    $this->actingAs($member)->get('/member/student-view')->assertRedirect('/member/learning');
+    $this->get('/member/learning')->assertOk();
+    $this->getJson('/api/member/student-view')->assertNotFound();
+    $this->postJson("/api/member/lessons/{$lesson->id}/preview-session")->assertNotFound();
+
+    $session = $this->postJson("/api/member/lessons/{$lesson->id}/experience-session")->assertOk();
+    $videoUrl = $session->json('video_url');
+    expect($videoUrl)->toContain('/experience-video?experience=');
+    $videoPath = parse_url($videoUrl, PHP_URL_PATH).'?'.parse_url($videoUrl, PHP_URL_QUERY);
+    $this->withHeaders(['Referer' => 'http://localhost:8000/member/learning', 'Sec-Fetch-Site' => 'same-origin', 'Sec-Fetch-Dest' => 'video'])
+        ->get($videoPath)->assertOk();
+
+    $this->getJson("/api/member/lessons/{$lesson->id}/experience-subtitles")->assertOk()->assertJsonPath('tracks', []);
 });
 
 it('stores member watch progress and realizations separately and unlocks the next lesson', function () {
@@ -64,6 +89,7 @@ it('keeps member learning endpoints private to members and denies student-only l
 
     $this->actingAs($student)->getJson('/api/member/learning')->assertForbidden();
     $this->actingAs($regularMember)->getJson('/api/member/learning')->assertForbidden();
+    $this->actingAs($regularMember)->get('/member/learning')->assertForbidden();
     $this->actingAs($member)->getJson('/api/learning')->assertForbidden();
     $this->actingAs($member)->postJson("/api/lessons/{$lesson->id}/realizations", ['realization' => 'This must be denied.'])->assertForbidden();
     $this->actingAs($member)->putJson("/api/member/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => true])->assertOk();
