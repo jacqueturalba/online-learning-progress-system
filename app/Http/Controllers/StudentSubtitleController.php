@@ -12,22 +12,22 @@ use RuntimeException;
 
 class StudentSubtitleController extends Controller
 {
-    public function memberPreviewTracks(Request $request, Lesson $lesson)
+    public function memberExperienceTracks(Request $request, Lesson $lesson)
     {
-        $this->authorizeMemberPreview($request, $lesson);
+        $this->authorizeMemberExperience($request, $lesson);
         $tracks = [];
         foreach (LessonSubtitleTrack::query()->where('lesson_id', $lesson->id)->where('approval_status', 'approved')
             ->where('student_enabled', true)->whereNotNull('final_path')->orderBy('id')->get() as $track) {
             if (!is_string($track->final_path) || !Storage::disk('local')->exists($track->final_path)) continue;
             $tracks[] = ['language' => $track->language, 'label' => $track->label,
-                'url' => url('/api/member/lessons/'.$lesson->id.'/subtitle-tracks/'.$track->id), 'default' => $track->is_default];
+                'url' => url('/api/member/lessons/'.$lesson->id.'/experience-subtitle-tracks/'.$track->id), 'default' => $track->is_default];
         }
         return response()->json(['lesson_id' => $lesson->id, 'tracks' => $tracks], 200, ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }
 
-    public function memberPreviewTrack(Request $request, Lesson $lesson, LessonSubtitleTrack $track, SubtitleSrtCueService $cues)
+    public function memberExperienceTrack(Request $request, Lesson $lesson, LessonSubtitleTrack $track, SubtitleSrtCueService $cues)
     {
-        $this->authorizeMemberPreview($request, $lesson);
+        $this->authorizeMemberExperience($request, $lesson);
         abort_unless($track->lesson_id === $lesson->id && $track->approval_status === 'approved'
             && $track->student_enabled && is_string($track->final_path), 404);
         abort_unless(Storage::disk('local')->exists($track->final_path), 404);
@@ -97,9 +97,10 @@ class StudentSubtitleController extends Controller
         abort_unless(StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id), 404);
     }
 
-    private function authorizeMemberPreview(Request $request, Lesson $lesson): void
+    private function authorizeMemberExperience(Request $request, Lesson $lesson): void
     {
         abort_unless($request->user()?->role === 'member', 403);
+        abort_unless($request->user()?->is_learner, 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
             && StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id, true), 404);
     }

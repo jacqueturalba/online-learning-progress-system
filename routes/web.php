@@ -202,8 +202,16 @@ Route::prefix('/api/promotion')->middleware(['auth', App\Http\Middleware\EnsureP
 });
 
 Route::prefix('/member')->middleware(['auth', 'role:member'])->group(function (): void {
+    Route::get('/student-view', function (Illuminate\Http\Request $request) {
+        abort_unless($request->user()->is_learner, 403);
+        return redirect('/member/learning');
+    });
+    Route::get('/learning', function (Illuminate\Http\Request $request) {
+        abort_unless($request->user()->is_learner, 403);
+        return view('app');
+    })->name('member.learning');
     Route::get('/{section?}', fn () => view('app'))
-        ->whereIn('section', ['dashboard', 'realizations', 'reports', 'student-view', 'learning'])
+        ->whereIn('section', ['dashboard', 'realizations', 'reports'])
         ->name('member.section');
 });
 Route::prefix('/api/member')->middleware(['auth', 'role:member'])->group(function (): void {
@@ -212,15 +220,14 @@ Route::prefix('/api/member')->middleware(['auth', 'role:member'])->group(functio
     Route::put('/lessons/{lesson}/progress', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveProgress'])->whereNumber('lesson')->middleware('throttle:60,1');
     Route::post('/lessons/{lesson}/realizations', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveRealization'])->whereNumber('lesson')->middleware('throttle:10,1');
     Route::put('/lessons/{lesson}/realizations', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveRealization'])->whereNumber('lesson')->middleware('throttle:10,1');
-    Route::get('/student-view', [App\Http\Controllers\LearningController::class, 'memberStudentView']);
     Route::get('/students/{student}', [App\Http\Controllers\MemberPortalController::class, 'studentContext'])->whereNumber('student');
     Route::get('/reports', [App\Http\Controllers\MemberReportController::class, '__invoke']);
     Route::get('/referral-report', [App\Http\Controllers\AdminReferralController::class, 'report']);
     Route::get('/realizations', [App\Http\Controllers\AdminRealizationController::class, '__invoke']);
-    Route::post('/lessons/{lesson}/preview-session', [App\Http\Controllers\LearningController::class, 'startMemberPreview'])->whereNumber('lesson');
-    Route::get('/lessons/{lesson}/video', [App\Http\Controllers\LearningController::class, 'memberPreviewVideo'])->whereNumber('lesson');
-    Route::get('/lessons/{lesson}/subtitles', [App\Http\Controllers\StudentSubtitleController::class, 'memberPreviewTracks'])->whereNumber('lesson');
-    Route::get('/lessons/{lesson}/subtitle-tracks/{track}', [App\Http\Controllers\StudentSubtitleController::class, 'memberPreviewTrack'])->whereNumber('lesson')->whereNumber('track');
+    Route::post('/lessons/{lesson}/experience-session', [App\Http\Controllers\LearningController::class, 'startMemberExperience'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/experience-video', [App\Http\Controllers\LearningController::class, 'memberExperienceVideo'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/experience-subtitles', [App\Http\Controllers\StudentSubtitleController::class, 'memberExperienceTracks'])->whereNumber('lesson');
+    Route::get('/lessons/{lesson}/experience-subtitle-tracks/{track}', [App\Http\Controllers\StudentSubtitleController::class, 'memberExperienceTrack'])->whereNumber('lesson')->whereNumber('track');
 });
 Route::prefix('/api/admin/zoom')->middleware(['auth', 'role:super_admin'])->group(function () {
     Route::post('/credentials', [App\Http\Controllers\AdminZoomController::class, 'saveCredentials']);
