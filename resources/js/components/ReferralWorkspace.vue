@@ -22,19 +22,20 @@ function formatDate(value: string) { return new Intl.DateTimeFormat(undefined, {
 
 <template>
   <section class="referral-workspace" aria-labelledby="referral-title">
-    <header><p class="eyebrow">INVITE SOMEONE TO STUDY</p><h2 id="referral-title">Share your Bible Study link</h2><p>Send your personal link or QR code to someone who wants to register for Bible Study. When they register through your link, their account is connected to your invitation, and they will appear below.</p></header>
+    <header class="referral-intro"><p class="eyebrow">YOUR LEARNING JOURNEY</p><h2 id="referral-title">Pay It Forward</h2><p class="referral-subtitle">Share the opportunity to know God more deeply.</p><p>As you continue learning and deepening your understanding of God's Word, you can also help others discover this opportunity.</p><p>Share your personal Bible Study link or QR code with family, friends, or anyone who may be interested in knowing God more deeply.</p><p>A simple invitation can open the door for someone else to begin their own journey of understanding God's Word.</p></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="loading" class="empty" role="status">Loading your referral information…</div>
-    <ReferralInviteCard v-else-if="referralUrl && shortReferralUrl" :referral-url="referralUrl" :short-referral-url="shortReferralUrl" account-label="Student" />
-    <article class="referral-registrations"><header><div><p class="eyebrow">YOUR INVITATIONS</p><h3>People who registered through your link</h3></div><span>{{ registrations.length }} shown</span></header>
-      <p v-if="!loading && !registrations.length" class="empty">No one has registered through your link yet. Share it with someone who would like to study.</p>
+    <ReferralInviteCard v-else-if="referralUrl && shortReferralUrl" :referral-url="referralUrl" :short-referral-url="shortReferralUrl" account-label="Student" student-mode />
+    <article class="referral-registrations"><header><div><p class="eyebrow">YOUR SHARED OPPORTUNITY</p><h3>The opportunity you've shared</h3><p>These are the people who registered for Bible Study through your personal link.</p></div></header>
+      <p v-if="!loading && !registrations.length" class="empty"><strong>Your sharing journey starts here.</strong><span>Your personal link is ready whenever you'd like to share the opportunity with someone.</span></p>
       <div v-else-if="registrations.length" class="report-table-wrap"><table><thead><tr><th>Name</th><th>Registration date</th><th>Account status</th></tr></thead><tbody><tr v-for="(registration,index) in registrations" :key="`${registration.registered_at}-${index}`"><td>{{ registration.name }}</td><td>{{ formatDate(registration.registered_at) }}</td><td>{{ registration.status }}</td></tr></tbody></table></div>
     </article>
+    <p class="referral-closing">By sharing what you've discovered, you can help someone else take their first step toward understanding God's Word.</p>
   </section>
 </template>
 
 <style scoped>
-.referral-workspace{display:grid;gap:1rem}.referral-workspace>header p:last-child{max-width:72ch;color:#536976;line-height:1.55}.referral-workspace>header h2{margin:.2rem 0 .45rem}.referral-registrations{padding:1rem;background:#fff;border:1px solid #dce7ed;border-radius:14px}.referral-registrations>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.8rem}.referral-registrations h3{margin:.15rem 0}.referral-registrations>header>span{color:#536976;font-size:.88rem}.empty{padding:1rem;background:#f6fafb;border-radius:10px;color:#536976}
+.referral-workspace{display:grid;gap:1.25rem}.referral-intro{max-width:78ch;padding:.25rem 0}.referral-intro h2{margin:.15rem 0;font-size:clamp(1.8rem,3vw,2.4rem);color:#244f3b}.referral-intro p{max-width:72ch;margin:.6rem 0;color:#536976;line-height:1.65}.referral-intro .referral-subtitle{margin:.2rem 0 .9rem;color:#356149;font-size:1.1rem;font-weight:600}.referral-registrations{padding:1.2rem;background:#fff;border:1px solid #dce7ed;border-radius:14px}.referral-registrations>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.8rem}.referral-registrations>header p{max-width:65ch;margin:.4rem 0 0;color:#536976;line-height:1.5}.referral-registrations h3{margin:.15rem 0}.referral-registrations .empty{display:grid;gap:.3rem;padding:1rem;background:#f6fafb;border-radius:10px;color:#536976}.referral-registrations .empty strong{color:#254e3b}.referral-closing{max-width:72ch;margin:0;padding:.2rem .25rem;color:#65766d;font-size:.9rem;line-height:1.55}
 
 /* ========================================
    RESPONSIVE REPORT TABLE
