@@ -119,6 +119,7 @@ class PromotionalCampaignController extends Controller
         return ['id' => $campaign->id, 'owner_user_id' => $campaign->owner_user_id, 'owner_name' => $campaign->owner?->name,
             'name' => $campaign->name, 'category' => $campaign->category, 'source' => $campaign->source, 'description' => $campaign->description,
             'referral_code' => $campaign->referral_code, 'referral_url' => url('/register?campaign='.rawurlencode($campaign->referral_code)),
+            'short_url' => app(\App\Services\ReferralShortLinkService::class)->forCampaign($campaign),
             'is_active' => (bool) $campaign->is_active, 'registration_count' => (int) ($campaign->attributions_count ?? $campaign->attributions()->count()),
             'created_at' => $campaign->created_at, 'can_manage' => in_array($request->user()->role, ['admin', 'super_admin'], true) || $campaign->owner_user_id === $request->user()->id];
     }

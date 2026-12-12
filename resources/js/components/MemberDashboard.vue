@@ -8,7 +8,7 @@ onMounted(async () => { const controller = new AbortController(); const timeout 
   <section class="member-dashboard">
     <p v-if="loading" class="muted" role="status">Loading your workspace…</p><p v-else-if="error" class="error" role="alert">{{ error }}</p>
     <template v-else-if="data">
-      <ReferralInviteCard :referral-url="data.member.referral_url" :serial-no="data.member.serial_no" account-label="Member" />
+      <ReferralInviteCard :referral-url="data.member.referral_url" :short-referral-url="data.member.short_url" :serial-no="data.member.serial_no" account-label="Member" />
       <section class="member-stats"><article><span>Invited students</span><b>{{ data.summary.invited_students }}</b></article><article><span>Active in last 30 days</span><b>{{ data.summary.active_students_30_days }}</b></article><article><span>Lessons completed</span><b>{{ data.summary.completed_lessons }}</b></article></section>
       <section class="member-students"><header><div><p class="eyebrow">YOUR COMMUNITY</p><h2>Invited students</h2></div><span>{{ data.students.length }} shown</span></header><p v-if="!data.students.length" class="empty">Students who register through your invitation link will appear here.</p><div v-else class="member-table-wrap"><table><thead><tr><th>Student</th><th>Registered</th><th>Completed lessons</th><th>Last activity</th></tr></thead><tbody><tr v-for="student in data.students" :key="student.id"><td>{{ student.name }}</td><td>{{ new Date(student.registered_at).toLocaleDateString() }}</td><td>{{ student.completed_lessons }}</td><td>{{ student.last_activity ? new Date(student.last_activity).toLocaleDateString() : 'No activity yet' }}</td></tr></tbody></table></div></section>
     </template>

@@ -33,6 +33,7 @@ class AdminReferralController extends Controller
                 'id' => $campaign->id, 'name' => $campaign->name, 'category' => $campaign->category, 'source' => $campaign->source,
                 'is_active' => (bool) $campaign->is_active, 'owner_name' => $campaign->owner?->name, 'owner_email' => $campaign->owner?->email,
                 'referral_url' => url('/register?campaign='.rawurlencode($campaign->referral_code)),
+                'short_url' => app(\App\Services\ReferralShortLinkService::class)->forCampaign($campaign),
             ])->values();
         return response()->json(['campaigns' => $campaigns]);
     }
@@ -69,6 +70,8 @@ class AdminReferralController extends Controller
                 'status' => $attribution->student?->is_active ? 'Active' : 'Inactive',
             ])->values();
         return response()->json(['referral_url' => url('/register?ref='.rawurlencode((string) $owner->referral_code)),
+            'short_url' => in_array($owner->role, ['student', 'member', 'admin', 'super_admin'], true) && filled($owner->referral_code)
+                ? app(\App\Services\ReferralShortLinkService::class)->forUser($owner) : null,
             'registrations' => $registrations, 'registration_count' => $registrations->count()]);
     }
 
@@ -179,7 +182,7 @@ class AdminReferralController extends Controller
         $query = User::query()->when($data['role'] === 'promotion', fn ($q) => $q->where('promotion_access', true), fn ($q) => $q->where('role', $data['role']))
             ->when(trim($data['search'] ?? '') !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', '%'.trim($data['search']).'%')->orWhere('email', 'like', '%'.trim($data['search']).'%')->orWhere('serial_no', 'like', '%'.trim($data['search']).'%')))->orderBy('name')->orderBy('id');
         $page = $query->paginate((int) ($data['per_page'] ?? 25))->withQueryString();
-        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'user_group' => $user->user_group, 'region' => $user->region, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'promotion_access' => (bool) $user->promotion_access, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
+        $page->getCollection()->transform(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'serial_no' => $user->serial_no, 'user_group' => $user->user_group, 'region' => $user->region, 'is_active' => (bool) $user->is_active, 'role' => $user->role, 'promotion_access' => (bool) $user->promotion_access, 'referral_url' => url('/register?ref='.rawurlencode((string) $user->referral_code)), 'short_url' => filled($user->referral_code) && in_array($user->role, ['student', 'member', 'admin', 'super_admin'], true) ? app(\App\Services\ReferralShortLinkService::class)->forUser($user) : null, 'can_reset_password' => $request->user()->role === 'super_admin' || $user->role === 'member']);
         return response()->json(['accounts' => $page, 'password_reset_enabled' => filled(config('bulk_users.default_password'))]);
     }
 

@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue';
 import ReferralInviteCard from './ReferralInviteCard.vue';
 
 type Registration = { name: string; registered_at: string; status: string };
-const referralUrl = ref(''), registrations = ref<Registration[]>([]), loading = ref(true), error = ref('');
+const referralUrl = ref(''), shortReferralUrl = ref(''), registrations = ref<Registration[]>([]), loading = ref(true), error = ref('');
 
 onMounted(async () => {
   try {
@@ -11,6 +11,7 @@ onMounted(async () => {
     const body = await response.json();
     if (!response.ok) throw new Error(body.message || 'Your referral information could not be loaded.');
     referralUrl.value = body.referral_url;
+    shortReferralUrl.value = body.short_url;
     registrations.value = body.registrations || [];
   } catch (caught) { error.value = (caught as Error).message; }
   finally { loading.value = false; }
@@ -24,7 +25,7 @@ function formatDate(value: string) { return new Intl.DateTimeFormat(undefined, {
     <header><p class="eyebrow">INVITE SOMEONE TO STUDY</p><h2 id="referral-title">Share your Bible Study link</h2><p>Send your personal link or QR code to someone who wants to register for Bible Study. When they register through your link, their account is connected to your invitation, and they will appear below.</p></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="loading" class="empty" role="status">Loading your referral information…</div>
-    <ReferralInviteCard v-else-if="referralUrl" :referral-url="referralUrl" account-label="Student" />
+    <ReferralInviteCard v-else-if="referralUrl && shortReferralUrl" :referral-url="referralUrl" :short-referral-url="shortReferralUrl" account-label="Student" />
     <article class="referral-registrations"><header><div><p class="eyebrow">YOUR INVITATIONS</p><h3>People who registered through your link</h3></div><span>{{ registrations.length }} shown</span></header>
       <p v-if="!loading && !registrations.length" class="empty">No one has registered through your link yet. Share it with someone who would like to study.</p>
       <div v-else-if="registrations.length" class="report-table-wrap"><table><thead><tr><th>Name</th><th>Registration date</th><th>Account status</th></tr></thead><tbody><tr v-for="(registration,index) in registrations" :key="`${registration.registered_at}-${index}`"><td>{{ registration.name }}</td><td>{{ formatDate(registration.registered_at) }}</td><td>{{ registration.status }}</td></tr></tbody></table></div>

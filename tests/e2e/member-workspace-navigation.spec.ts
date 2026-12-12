@@ -22,7 +22,7 @@ async function serveAuthenticatedMember(page: Page) {
     colors: { primary: '#087E9B', secondary: '#126B52', accent: '#855F18', background: '#F7FAFC', text: '#17212B' },
   } } }));
   await page.route('**/api/member/dashboard', route => route.fulfill({ json: {
-    member: { referral_url: '/register', serial_no: 'MEM-8042' },
+    member: { referral_url: '/register?ref=MEM-8042', short_url: '/r/abc123xyz789', serial_no: 'MEM-8042' },
     summary: { invited_students: 0, active_students_30_days: 0, completed_lessons: 0 }, students: [],
   } }));
   await page.route('**/api/member/learning', route => route.fulfill({ json: {
