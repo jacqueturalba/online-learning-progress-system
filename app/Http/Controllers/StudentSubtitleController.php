@@ -101,7 +101,7 @@ class StudentSubtitleController extends Controller
     {
         abort_unless($request->user()?->role === 'member', 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
-            && StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id), 404);
+            && StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id, true), 404);
     }
 
     private function renderWebVtt(array $cues): string

@@ -13,7 +13,7 @@ class EnsureUserHasRole
         $actualRole = $request->user()?->role;
         $user = $request->user();
         $allowed = $role === 'admin' ? in_array($actualRole, ['admin', 'super_admin'], true)
-            : ($role === 'student' ? (bool) $user?->is_learner : $actualRole === $role);
+            : ($role === 'student' ? ($actualRole === 'student' && (bool) $user?->is_learner) : $actualRole === $role);
         $active = $request->user()?->getRawOriginal('is_active');
         if ($role === 'student' && $user?->is_learner && $active !== null && ! (bool) $active) {
             $allowed = false;
