@@ -142,7 +142,6 @@ class LearningController extends Controller
     public function startMemberExperience(Request $request, Lesson $lesson)
     {
         abort_unless($request->user()->role === 'member', 403);
-        abort_unless($request->user()->is_learner, 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed(), 404);
         abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id, true), 404);
         abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
@@ -157,7 +156,6 @@ class LearningController extends Controller
     public function memberExperienceVideo(Request $request, Lesson $lesson)
     {
         abort_unless($request->user()->role === 'member', 403);
-        abort_unless($request->user()->is_learner, 403);
         $token = (string) $request->query('experience');
         abort_unless(preg_match('/^[A-Za-z0-9]{64}$/', $token), 403);
         $cacheKey = 'member-experience:'.$request->user()->id.':'.$token;

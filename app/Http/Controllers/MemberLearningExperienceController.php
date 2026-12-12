@@ -13,7 +13,7 @@ class MemberLearningExperienceController extends Controller
 {
     public function index(Request $request)
     {
-        abort_unless($request->user()->is_learner, 403);
+        abort_unless($request->user()->role === 'member', 403);
         $memberId = $request->user()->id;
         $categories = Category::query()->where('is_active', true)->with(['lessons' => fn ($query) => $query->where('is_published', true)])
             ->orderBy('sort_order')->orderBy('id')->get();
@@ -49,7 +49,7 @@ class MemberLearningExperienceController extends Controller
 
     public function saveProgress(Request $request, Lesson $lesson)
     {
-        abort_unless($request->user()->is_learner, 403);
+        abort_unless($request->user()->role === 'member', 403);
         $memberId = $request->user()->id;
         abort_unless(StudentLessonAccess::allows($memberId, $lesson->id, true), 404);
         $data = $request->validate([
@@ -145,7 +145,7 @@ class MemberLearningExperienceController extends Controller
 
     public function saveRealization(Request $request, Lesson $lesson)
     {
-        abort_unless($request->user()->is_learner, 403);
+        abort_unless($request->user()->role === 'member', 403);
         $memberId = $request->user()->id;
         abort_unless(StudentLessonAccess::allows($memberId, $lesson->id, true), 404);
         $data = $request->validate(['realization' => ['required', 'string', 'min:3', 'max:20000'], 'questions' => ['nullable', 'string', 'max:10000']]);

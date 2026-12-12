@@ -11,9 +11,7 @@ uses(RefreshDatabase::class);
 
 function memberExperienceAccount(string $email = 'member-learning@example.test'): User
 {
-    $member = User::create(['name' => 'Learning Member', 'email' => $email, 'password' => 'StrongPass123!', 'role' => 'member']);
-    $member->forceFill(['is_learner' => true])->save();
-    return $member;
+    return User::create(['name' => 'Learning Member', 'email' => $email, 'password' => 'StrongPass123!', 'role' => 'member']);
 }
 
 function memberExperienceLesson(Category $category, string $title = 'Experience lesson', int $order = 1): Lesson
@@ -77,10 +75,15 @@ it('stores member watch progress and realizations separately and unlocks the nex
     expect(DB::table('member_realizations')->where('member_id', $member->id)->where('lesson_id', $first->id)->exists())->toBeTrue();
     expect(DB::table('student_lesson_progress')->where('student_id', $member->id)->exists())->toBeFalse();
     expect(DB::table('student_realizations')->where('student_id', $member->id)->exists())->toBeFalse();
+    $otherMember = memberExperienceAccount('other-member-learning@example.test');
+    $this->actingAs($otherMember)->getJson('/api/member/learning')->assertOk()
+        ->assertJsonPath('categories.0.lessons.0.progress', null)
+        ->assertJsonPath('categories.0.lessons.0.realization_submitted', false);
     expect($second->exists)->toBeTrue();
 });
 
-it('keeps member learning endpoints private to members and denies student-only learning writes', function () {
+it('allows all members into their isolated learning workspace while keeping student endpoints role-restricted', function () {
+    $this->withoutVite();
     $student = User::create(['name' => 'Student', 'email' => 'real-student@example.test', 'password' => 'StrongPass123!', 'role' => 'student']);
     $member = memberExperienceAccount('second-member@example.test');
     $regularMember = User::create(['name' => 'Member without learner access', 'email' => 'regular-member@example.test', 'password' => 'StrongPass123!', 'role' => 'member']);
@@ -88,11 +91,17 @@ it('keeps member learning endpoints private to members and denies student-only l
     $lesson = memberExperienceLesson($category);
 
     $this->actingAs($student)->getJson('/api/member/learning')->assertForbidden();
-    $this->actingAs($regularMember)->getJson('/api/member/learning')->assertForbidden();
-    $this->actingAs($regularMember)->get('/member/learning')->assertForbidden();
+    $this->actingAs($regularMember)->getJson('/api/member/learning')->assertOk()
+        ->assertJsonPath('categories.0.lessons.0.id', $lesson->id)
+        ->assertJsonPath('categories.0.lessons.0.is_unlocked', true);
+    $this->get('/member/learning')->assertOk();
+    $this->get('/member/student-view')->assertRedirect('/member/learning');
     $this->actingAs($member)->getJson('/api/learning')->assertForbidden();
     $this->actingAs($member)->postJson("/api/lessons/{$lesson->id}/realizations", ['realization' => 'This must be denied.'])->assertForbidden();
-    $this->actingAs($member)->putJson("/api/member/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => true])->assertOk();
-    expect(DB::table('member_lesson_progress')->where('member_id', $member->id)->exists())->toBeTrue();
+    $this->actingAs($regularMember)->putJson("/api/member/lessons/{$lesson->id}/progress", ['position_seconds' => 10, 'is_playing' => true])->assertOk();
+    $this->postJson("/api/member/lessons/{$lesson->id}/realizations", ['realization' => 'My own learning reflection.'])->assertOk();
+    expect(DB::table('member_lesson_progress')->where('member_id', $regularMember->id)->where('lesson_id', $lesson->id)->exists())->toBeTrue();
+    expect(DB::table('member_realizations')->where('member_id', $regularMember->id)->where('lesson_id', $lesson->id)->exists())->toBeTrue();
     expect(DB::table('student_lesson_progress')->where('student_id', $student->id)->exists())->toBeFalse();
+    expect(DB::table('student_realizations')->where('student_id', $student->id)->exists())->toBeFalse();
 });

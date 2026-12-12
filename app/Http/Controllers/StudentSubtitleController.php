@@ -100,7 +100,6 @@ class StudentSubtitleController extends Controller
     private function authorizeMemberExperience(Request $request, Lesson $lesson): void
     {
         abort_unless($request->user()?->role === 'member', 403);
-        abort_unless($request->user()?->is_learner, 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
             && StudentLessonAccess::allows((int) $request->user()->id, (int) $lesson->id, true), 404);
     }
