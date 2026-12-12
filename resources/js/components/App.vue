@@ -895,7 +895,7 @@ onMounted(() => {
       </aside>
       <aside v-else-if="user.role === 'member' && memberSection !== 'learning'" class="sidebar" :class="{ 'sidebar-open': navOpen }">
         <a class="brand" href="/member/dashboard"><img v-if="branding.logo_url" class="brand-logo" :src="branding.logo_url" alt=""><span v-else class="brand-icon"><img src="https://biblestudy.zcmc.org.ph/storage/branding/zcmc-logo.svg" alt="Logo" class="w-7 h-7 object-contain" /></span><span class="brand-copy"><b>{{ branding.brand_name }}</b><small>Member workspace</small></span></a>
-        <div class="nav-label">MEMBER SPACE</div><nav aria-label="Member navigation"><a v-for="item in [{id:'dashboard',label:'Dashboard',icon:LayoutDashboard},{id:'realizations',label:'Realizations',icon:ClipboardCheck},{id:'reports',label:'Reports',icon:FileText},...(user.is_learner?[{id:'learning',label:'Student Workspace',icon:BookOpen}]:[])]" :key="item.id" :href="'/member/'+item.id" class="nav-item" :class="{active:memberSection===item.id}" @click.prevent="navigateMember(item.id as any)"><component :is="item.icon" :size="18"/><span>{{ item.label }}</span></a><a v-if="user.promotion_access" href="/promotion" class="nav-item"><ChartNoAxesColumnIncreasing :size="18"/><span>Promotion campaigns</span></a></nav>
+        <div class="nav-label">MEMBER SPACE</div><nav aria-label="Member navigation"><a v-for="item in [{id:'dashboard',label:'Dashboard',icon:LayoutDashboard},{id:'realizations',label:'Realizations',icon:ClipboardCheck},{id:'reports',label:'Reports',icon:FileText},...(user.is_learner?[{id:'learning',label:'Student Workspace',icon:BookOpen}]:[])]" :key="item.id" :href="'/member/'+item.id" class="nav-item" :class="{active:memberSection===item.id}" :aria-current="memberSection===item.id ? 'page' : undefined" @click.prevent="navigateMember(item.id as any)"><component :is="item.icon" :size="18"/><span>{{ item.label }}</span></a><a v-if="user.promotion_access" href="/promotion" class="nav-item"><ChartNoAxesColumnIncreasing :size="18"/><span>Promotion campaigns</span></a></nav>
         <div class="sidebar-bottom"><button class="profile" @click="signOut"><span class="avatar">{{ user.name.charAt(0).toUpperCase() }}</span><span class="profile-text"><b>{{ user.name }}</b><small>Member</small></span><LogOut :size="16"/></button></div>
       </aside>
       <aside v-else class="sidebar" :class="{ 'sidebar-open': navOpen }">
@@ -906,7 +906,7 @@ onMounted(() => {
           </span>
           <span class="brand-copy"><b>{{ branding.brand_name }}</b><small>{{ branding.brand_description }}</small></span>
         </a>
-        <a v-if="user.role === 'member'" href="/member/dashboard" class="nav-item" @click.prevent="navigateMember('dashboard')">← Member workspace</a><div class="nav-label">YOUR SPACE</div>
+        <a v-if="user.role === 'member' && user.is_learner" href="/member/learning" class="nav-item" :class="{ active: memberSection === 'learning' }" :aria-current="memberSection === 'learning' ? 'page' : undefined" @click.prevent="navigateMember('learning'); navOpen = false"><BookOpen :size="18" />Student Workspace</a><a v-if="user.role === 'member'" href="/member/dashboard" class="nav-item" @click.prevent="navigateMember('dashboard')">← Member workspace</a><div class="nav-label">YOUR SPACE</div>
         <nav>
           <a href="#" class="nav-item" :class="{ active: studentPage === 'home' }" @click.prevent="studentPage = 'home'; navOpen = false">
             <House :size="18" />Home
