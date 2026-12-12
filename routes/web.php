@@ -202,14 +202,8 @@ Route::prefix('/api/promotion')->middleware(['auth', App\Http\Middleware\EnsureP
 });
 
 Route::prefix('/member')->middleware(['auth', 'role:member'])->group(function (): void {
-    Route::get('/student-view', function (Illuminate\Http\Request $request) {
-        abort_unless($request->user()->is_learner, 403);
-        return redirect('/member/learning');
-    });
-    Route::get('/learning', function (Illuminate\Http\Request $request) {
-        abort_unless($request->user()->is_learner, 403);
-        return view('app');
-    })->name('member.learning');
+    Route::redirect('/student-view', '/member/learning');
+    Route::get('/learning', fn () => view('app'))->name('member.learning');
     Route::get('/{section?}', fn () => view('app'))
         ->whereIn('section', ['dashboard', 'realizations', 'reports'])
         ->name('member.section');
