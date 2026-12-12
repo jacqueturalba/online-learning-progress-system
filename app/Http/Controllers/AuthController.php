@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Models\PersonalReferralAttribution;
+use App\Services\UserAccessLogRecorder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -11,10 +12,11 @@ use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Database\QueryException;
 use Illuminate\Validation\Rules\Password as PasswordRule;
+use Throwable;
 
 class AuthController extends Controller
 {
-    public function register(Request $request)
+    public function register(Request $request, UserAccessLogRecorder $accessLogs)
     {
         // A timed-out registration may be retried in the same authenticated session.
         // Return only the current session's user; never authenticate by submitted email.
@@ -55,6 +57,7 @@ class AuthController extends Controller
         $request->session()->forget('registration_campaign_id');
         Auth::login($user, true);
         $request->session()->regenerate();
+        $this->recordAccess($accessLogs, 'login', $request, $user);
         return response()->json($this->authenticatedPayload($user), 201);
     }
 
@@ -77,7 +80,7 @@ class AuthController extends Controller
         return ['user' => $user->only('id', 'name', 'email', 'role', 'is_learner', 'promotion_access', 'must_change_password'), 'redirect' => $dashboard];
     }
 
-    public function login(Request $request)
+    public function login(Request $request, UserAccessLogRecorder $accessLogs)
     {
         $data = $request->validate(['email' => ['required', 'string', 'max:255'], 'password' => ['required', 'string']]);
         $identifier = trim($data['email']);
@@ -92,14 +95,17 @@ class AuthController extends Controller
             $credentials = ['serial_no' => $identifier, 'role' => ['admin', 'member'], 'password' => $data['password']];
         }
         if (! Auth::attempt($credentials, $request->boolean('remember'))) {
+            $this->recordAccess($accessLogs, 'failed_login', $request, null, $identifier);
             return response()->json(['message' => 'The provided credentials are incorrect.'], 422);
         }
         $request->session()->regenerate();
+        $this->recordAccess($accessLogs, 'login', $request, $request->user());
         return response()->json($this->authenticatedPayload($request->user()));
     }
 
-    public function logout(Request $request)
+    public function logout(Request $request, UserAccessLogRecorder $accessLogs)
     {
+        $this->recordAccess($accessLogs, 'logout', $request, $request->user());
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
@@ -107,6 +113,11 @@ class AuthController extends Controller
     }
 
     public function me(Request $request) { return response()->json(['user' => $request->user()->only('id', 'name', 'email', 'role', 'is_learner', 'promotion_access', 'country', 'address', 'phone_country_code', 'phone_number', 'must_change_password')]); }
+
+    private function recordAccess(UserAccessLogRecorder $accessLogs, string $event, Request $request, ?User $user = null, ?string $identifier = null): void
+    {
+        try { $accessLogs->record($event, $request, $user, $identifier); } catch (Throwable) { /* Logging must not interrupt authentication. */ }
+    }
 
     public function updatePassword(Request $request)
     {
