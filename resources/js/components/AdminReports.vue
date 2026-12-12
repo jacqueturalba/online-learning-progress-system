@@ -50,7 +50,7 @@ const batchOccurrences = ref<BatchOccurrence[]>([]), batchAttendanceRows = ref<B
 const presentThreshold = ref(80), lateThreshold = ref(45), savingAttendanceSettings = ref(false), recalculatingAttendance = ref(false);
 type AttendanceSummary = { occurrence_count: number; matched_count: number; unmatched_count: number; total_duration_seconds: number; batches: { batch_id: number | null; batch_name: string; occurrences: number; matched: number; unmatched: number; duration_seconds: number }[]; meetings: { meeting_id: number; meeting_title: string; batch_name: string; occurrence_date: string; matched: number; unmatched: number; duration_seconds: number }[] };
 const batches = ref<Batch[]>([]), meetings = ref<Meeting[]>([]), attendanceSummary = ref<AttendanceSummary | null>(null);
-const categoryId = ref(''), lessonId = ref(''), paceGroup = ref(''), paceFilter = ref(''), searchText = ref(''), batchId = ref(''), meetingId = ref(''), occurrenceUuid = ref(''), attendanceStatus = ref('all'), dateFrom = ref(''), dateTo = ref(''), page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25);
+const categoryId = ref(''), lessonId = ref(''), paceGroup = ref(''), paceFilter = ref(''), searchText = ref(''), batchId = ref(''), batchBasis = ref<'current'|'activity'>('activity'), meetingId = ref(''), occurrenceUuid = ref(''), attendanceStatus = ref('all'), dateFrom = ref(''), dateTo = ref(''), page = ref(1), lastPage = ref(1), total = ref(0), perPage = ref(25);
 const paceSort = ref('student_name'), paceDirection = ref<'asc'|'desc'>('asc');
 const memberGroups = ref<string[]>([]), memberRegions = ref<string[]>([]), memberGroup = ref(''), memberRegion = ref('');
 const periodKind = ref(''), periodChoice = ref('');
@@ -106,7 +106,9 @@ const csrf = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-toke
 const selectedBatch = computed(() => batches.value.find(batch => String(batch.id) === batchId.value) || null);
 const supportsBatchFiltering = computed(() => activeReport.value === 'pace_report' || (!props.memberMode && ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'transfers', 'meeting_attendance', 'batch_meeting_attendance'].includes(activeReport.value)));
 const supportsBatchPeriods = computed(() => supportsBatchFiltering.value && activeReport.value !== 'pace_report');
-const batchFilterLabel = computed(() => ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'meeting_attendance'].includes(activeReport.value) ? 'Activity batch' : 'Current batch');
+const supportsBatchBasis = computed(() => !props.memberMode && ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'meeting_attendance'].includes(activeReport.value));
+const batchBasisOptions = [{ value: 'current', label: 'Current Batch' }, { value: 'activity', label: 'Activity Batch' }];
+const batchFilterLabel = computed(() => supportsBatchBasis.value ? `${batchBasis.value === 'current' ? 'Current' : 'Activity'} batch` : ['meeting_attendance', 'batch_meeting_attendance'].includes(activeReport.value) ? 'Activity batch' : 'Current batch');
 const periodOptions = computed(() => {
   const batch = selectedBatch.value;
   if (!batch?.start_date || !periodKind.value) return [];
@@ -136,6 +138,8 @@ function batchChanged() {
   if (activeReport.value === 'meeting_attendance') { meetingId.value = ''; occurrenceUuid.value = ''; attendanceSummary.value = null; rows.value = []; }
   void load(1);
 }
+function defaultBatchBasis(report: ReportKey): 'current'|'activity' { return ['student_completion', 'category_progress'].includes(report) ? 'current' : 'activity'; }
+function batchBasisChanged() { void load(1); }
 function periodTypeChanged() { periodChoice.value = ''; dateFrom.value = ''; dateTo.value = ''; void load(1); }
 function applyPeriod() {
   const selected = periodOptions.value.find(option => option.value === periodChoice.value);
@@ -168,6 +172,7 @@ async function load(targetPage = page.value) {
     if (supportsMemberProfileFilters.value && memberGroup.value) params.set('member_group', memberGroup.value);
     if (supportsMemberProfileFilters.value && memberRegion.value) params.set('member_region', memberRegion.value);
     if (batchId.value) params.set('batch_id', batchId.value);
+    if (supportsBatchBasis.value) params.set('batch_basis', batchBasis.value);
     if (activeReport.value === 'meeting_attendance' && meetingId.value) params.set('meeting_id', meetingId.value);
     if (activeReport.value === 'meeting_attendance' && occurrenceUuid.value) params.set('occurrence_uuid', occurrenceUuid.value);
     if (activeReport.value === 'meeting_attendance' && attendanceStatus.value !== 'all') params.set('status', attendanceStatus.value);
@@ -186,13 +191,13 @@ async function load(targetPage = page.value) {
   } catch (caught) { error.value = (caught as Error).message; }
   finally { loading.value = false; }
 }
-function chooseReport(key: ReportKey) { activeReport.value = key; page.value = 1; paceSummary.value = null; void load(1); }
+function chooseReport(key: ReportKey) { activeReport.value = key; batchBasis.value = defaultBatchBasis(key); page.value = 1; paceSummary.value = null; void load(1); }
 function chooseNavigation(key: string) {
   referralReportOpen.value = key === 'guide_referral';
   if (key !== 'guide_referral' && key !== activeReport.value) chooseReport(key as ReportKey);
 }
 function applyFilters() { void load(1); }
-function clearReportFilters() { categoryId.value = ''; lessonId.value = ''; paceGroup.value = ''; paceFilter.value = ''; memberGroup.value = ''; memberRegion.value = ''; searchText.value = ''; batchId.value = ''; meetingId.value = ''; occurrenceUuid.value = ''; dateFrom.value = ''; dateTo.value = ''; periodKind.value = ''; periodChoice.value = ''; void load(1); }
+function clearReportFilters() { categoryId.value = ''; lessonId.value = ''; paceGroup.value = ''; paceFilter.value = ''; memberGroup.value = ''; memberRegion.value = ''; searchText.value = ''; batchId.value = ''; batchBasis.value = defaultBatchBasis(activeReport.value); meetingId.value = ''; occurrenceUuid.value = ''; dateFrom.value = ''; dateTo.value = ''; periodKind.value = ''; periodChoice.value = ''; void load(1); }
 function sortPaceBy(key: string) { paceDirection.value = paceSort.value === key && paceDirection.value === 'asc' ? 'desc' : 'asc'; paceSort.value = key; void load(1); }
 async function printReport() {
   if (activeReport.value !== 'members') { window.print(); return; }
@@ -294,6 +299,7 @@ async function downloadReport(format: 'xlsx' | 'csv') {
   if (supportsMemberProfileFilters.value && memberRegion.value) params.set('member_region', memberRegion.value);
   if (configurableColumns.value) params.set('columns', visibleColumns.value.map(column => column.key).join(','));
   if (batchId.value) params.set('batch_id', batchId.value);
+  if (supportsBatchBasis.value) params.set('batch_basis', batchBasis.value);
   if (activeReport.value === 'meeting_attendance' && meetingId.value) params.set('meeting_id', meetingId.value);
   if (activeReport.value === 'meeting_attendance' && occurrenceUuid.value) params.set('occurrence_uuid', occurrenceUuid.value);
   if (activeReport.value === 'meeting_attendance' && attendanceStatus.value !== 'all') params.set('status', attendanceStatus.value);
@@ -350,7 +356,7 @@ onMounted(() => { if (props.memberMode) activeReport.value = 'category_progress'
       <div class="report-heading"><div><p class="eyebrow">ADMIN REPORTS</p><h2>{{ config.title }}</h2><p>{{ config.description }}</p><p v-if="supportsBatchFiltering && batchId && batchId !== 'none'">{{ batchFilterLabel }}: {{ selectedBatch?.name || 'Selected batch' }} · Period type: {{ periodKind || 'None' }} · Reporting period: {{ periodChoice ? (periodOptions.find(option => option.value === periodChoice)?.label || 'Custom dates') : 'None' }}<template v-if="dateFrom || dateTo"> · {{ dateFrom || 'Batch start' }} to {{ dateTo || 'Ongoing' }}</template></p></div><span class="report-record-count">{{ total }} records</span></div>
       <div v-if="activeReport !== 'batch_meeting_attendance'" class="report-filters">
         <label v-if="activeReport !== 'pace_report'" class="report-filter-category">Category<ReportSearchSelect v-model="categoryId" :options="categorySelectOptions" @change="activeReport === 'transfers' ? changeCategory() : activeReport === 'meeting_attendance' ? resetMeetingSelection() : applyFilters()" /></label>
-        <label v-if="supportsBatchFiltering" class="report-filter-batch">{{ batchFilterLabel }}<ReportSearchSelect v-model="batchId" :options="batchSelectOptions" @change="batchChanged" /></label>
+        <label v-if="supportsBatchFiltering" class="report-filter-batch">{{ batchFilterLabel }}<ReportSearchSelect v-model="batchId" :options="batchSelectOptions" @change="batchChanged" /></label><label v-if="supportsBatchBasis" class="report-filter-basis">Batch Filter Based On<ReportSearchSelect v-model="batchBasis" :options="batchBasisOptions" @change="batchBasisChanged" /></label>
         <template v-if="supportsBatchPeriods"><label>Period type<ReportSearchSelect v-model="periodKind" :options="periodTypeOptions" :disabled="!selectedBatch?.start_date" @change="periodTypeChanged" /></label><label v-if="periodKind">Specific period<ReportSearchSelect v-model="periodChoice" :options="periodSelectOptions" :disabled="!selectedBatch?.start_date" @change="applyPeriod" /></label><small v-if="batchId && batchId !== 'none' && !selectedBatch?.start_date" class="wide-field">This batch has no Start Date yet. Add its Batch Start Date before choosing reporting periods.</small><small v-if="!batchId" class="wide-field">Choose a batch to enable its weekly, monthly, and yearly reporting periods.</small></template>
         <label v-if="activeReport === 'transfers'">Lesson<ReportSearchSelect v-model="lessonId" :options="lessonSelectOptions" :disabled="!categoryId" @change="applyFilters" /></label><label v-if="supportsPaceGroup">Pace group<ReportSearchSelect v-model="paceGroup" :options="paceSelectOptions" @change="applyFilters" /></label><label v-if="supportsPaceFilter">Pace filter<ReportSearchSelect v-model="paceFilter" :options="paceFilterOptions" @change="applyFilters" /></label>
         <label v-if="supportsMemberProfileFilters">Group<select v-model="memberGroup" @change="applyFilters"><option value="">All Groups</option><option value="none">Unassigned</option><option v-for="group in memberGroups" :key="group" :value="group">{{ group }}</option></select></label><label v-if="supportsMemberProfileFilters">Region<select v-model="memberRegion" @change="applyFilters"><option value="">All Regions</option><option value="none">Unassigned</option><option v-for="region in memberRegions" :key="region" :value="region">{{ region }}</option></select></label>

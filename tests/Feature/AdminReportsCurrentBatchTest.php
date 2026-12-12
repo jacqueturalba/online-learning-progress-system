@@ -84,6 +84,7 @@ it('filters learning activity by its historical batch and reports current assign
         $response = $this->getJson('/api/admin/reports?'.http_build_query([
             'report' => $report,
             'batch_id' => $batch->id,
+            'batch_basis' => 'activity',
             'category_id' => $category->id,
             'date_from' => $activityDate->toDateString(),
             'date_to' => $activityDate->toDateString(),
@@ -155,7 +156,7 @@ it('attributes activity to the latest active membership and does not duplicate r
     StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => now()->subDays(5)]);
 
     $this->actingAs($admin)->getJson('/api/admin/reports?'.http_build_query([
-        'report' => 'student_completion', 'batch_id' => $oldBatch->id,
+        'report' => 'student_completion', 'batch_basis' => 'activity', 'batch_id' => $oldBatch->id,
     ]))->assertOk()->assertJsonPath('rows.total', 1)
         ->assertJsonPath('rows.data.0.activity_batch_id', $oldBatch->id)
         ->assertJsonPath('rows.data.0.activity_batch_name', $oldBatch->name)
@@ -163,7 +164,96 @@ it('attributes activity to the latest active membership and does not duplicate r
         ->assertJsonPath('rows.data.0.current_batch_name', $newBatch->name);
 
     $this->getJson('/api/admin/reports?'.http_build_query([
-        'report' => 'student_completion', 'batch_id' => $newBatch->id,
+        'report' => 'student_completion', 'batch_basis' => 'activity', 'batch_id' => $newBatch->id,
+    ]))->assertOk()->assertJsonPath('rows.total', 0);
+});
+
+it('keeps student and category progress under the current batch while exposing recorded activity batch history', function () {
+    $admin = currentBatchReportUser('admin', 'batch-basis-admin@example.test');
+    $student = currentBatchReportUser('student', 'batch-basis-student@example.test');
+    $oldBatch = ZoomBatch::create(['name' => 'Historical activity batch', 'status' => 'active']);
+    $currentBatch = ZoomBatch::create(['name' => 'Current assignment batch', 'status' => 'active']);
+    $oldMembership = currentBatchReportMembership($oldBatch, $student, 'transferred');
+    $activityDate = now()->subDays(15);
+    $oldMembership->update(['joined_at' => $activityDate->copy()->subDay(), 'ended_at' => $activityDate->copy()->addDay()]);
+    currentBatchReportMembership($currentBatch, $student)->update(['joined_at' => $activityDate->copy()->addDays(2)]);
+    $category = Category::create(['name' => 'Batch basis category', 'sort_order' => 1, 'is_active' => true]);
+    $lesson = Lesson::create(['category_id' => $category->id, 'title' => 'Retained completion', 'sort_order' => 1, 'duration_seconds' => 90, 'is_published' => true]);
+    StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => $activityDate, 'last_watched_at' => $activityDate]);
+    StudentCategoryProgress::create(['student_id' => $student->id, 'category_id' => $category->id, 'started_at' => $activityDate, 'completed_at' => $activityDate]);
+
+    $this->actingAs($admin);
+    $currentDefault = $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'student_completion', 'batch_id' => $currentBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 1)->assertJsonPath('rows.data.0.current_batch_id', $currentBatch->id)
+        ->assertJsonPath('rows.data.0.activity_batch_id', $oldBatch->id);
+    expect($currentDefault->json('filters.batches'))->not->toBeEmpty();
+
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'student_completion', 'batch_id' => $oldBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 0);
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'student_completion', 'batch_basis' => 'activity', 'batch_id' => $oldBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 1);
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'student_completion', 'batch_basis' => 'activity', 'batch_id' => $currentBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 0);
+
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'category_progress', 'batch_id' => $currentBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 1)->assertJsonPath('rows.data.0.activity_batch_id', $oldBatch->id);
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'category_progress', 'batch_basis' => 'activity', 'batch_id' => $oldBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 1);
+    $this->getJson('/api/admin/reports?'.http_build_query(['report' => 'category_progress', 'batch_basis' => 'activity', 'batch_id' => $currentBatch->id]))
+        ->assertOk()->assertJsonPath('rows.total', 0);
+
+    $csv = $this->get('/api/admin/reports?'.http_build_query([
+        'report' => 'category_progress', 'format' => 'csv', 'batch_basis' => 'current', 'batch_id' => $currentBatch->id,
+    ]))->assertOk()->streamedContent();
+    expect($csv)->toContain($student->name)->toContain($oldBatch->name);
+    $xlsx = $this->get('/api/admin/reports?'.http_build_query([
+        'report' => 'student_completion', 'format' => 'xlsx', 'batch_basis' => 'activity', 'batch_id' => $oldBatch->id,
+    ]))->assertOk();
+    expect($xlsx->getContent())->toContain($student->name);
+});
+
+it('returns category progress for students with no category history and incomplete lesson activity', function () {
+    $admin = currentBatchReportUser('admin', 'category-progress-empty-admin@example.test');
+    $noActivity = currentBatchReportUser('student', 'category-progress-no-activity@example.test');
+    $incomplete = currentBatchReportUser('student', 'category-progress-incomplete@example.test');
+    $category = Category::create(['name' => 'Incomplete records category', 'sort_order' => 1, 'is_active' => true]);
+    $first = Lesson::create(['category_id' => $category->id, 'title' => 'Started lesson', 'sort_order' => 1, 'duration_seconds' => 90, 'is_published' => true]);
+    Lesson::create(['category_id' => $category->id, 'title' => 'Unstarted lesson', 'sort_order' => 2, 'duration_seconds' => 90, 'is_published' => true]);
+    StudentLessonProgress::create(['student_id' => $incomplete->id, 'lesson_id' => $first->id, 'is_completed' => false, 'last_position_seconds' => 20, 'last_watched_at' => now()]);
+
+    $response = $this->actingAs($admin)->getJson('/api/admin/reports?report=category_progress&page=1&per_page=25')->assertOk();
+    expect($response->json('rows.total'))->toBe(2)
+        ->and($response->json('rows.data'))->toHaveCount(2);
+    $noActivityRow = collect($response->json('rows.data'))->firstWhere('student_id', $noActivity->id);
+    $incompleteRow = collect($response->json('rows.data'))->firstWhere('student_id', $incomplete->id);
+    expect($noActivityRow)->not->toBeNull()
+        ->and($noActivityRow['id'])->toBeLessThan(0)
+        ->and($noActivityRow['completed_lessons'])->toBe(0)
+        ->and($noActivityRow['progress_percentage'])->toBe(0)
+        ->and($incompleteRow['completed_lessons'])->toBe(0)
+        ->and($incompleteRow['total_lessons'])->toBe(2);
+});
+
+it('does not infer an activity batch when category progress predates recorded membership history', function () {
+    $admin = currentBatchReportUser('admin', 'category-progress-no-history-admin@example.test');
+    $student = currentBatchReportUser('student', 'category-progress-no-history-student@example.test');
+    $currentBatch = ZoomBatch::create(['name' => 'Later current batch', 'status' => 'active']);
+    $category = Category::create(['name' => 'No historical membership category', 'sort_order' => 1, 'is_active' => true]);
+    $lesson = Lesson::create(['category_id' => $category->id, 'title' => 'Old category activity', 'sort_order' => 1, 'duration_seconds' => 60, 'is_published' => true]);
+    $activityDate = now()->subDays(20);
+    currentBatchReportMembership($currentBatch, $student)->update(['joined_at' => $activityDate->copy()->addDays(5)]);
+    StudentCategoryProgress::create(['student_id' => $student->id, 'category_id' => $category->id, 'started_at' => $activityDate]);
+    StudentLessonProgress::create(['student_id' => $student->id, 'lesson_id' => $lesson->id, 'is_completed' => true, 'completed_at' => $activityDate]);
+
+    $this->actingAs($admin)->getJson('/api/admin/reports?'.http_build_query([
+        'report' => 'category_progress', 'batch_basis' => 'activity', 'batch_id' => 'none',
+    ]))->assertOk()->assertJsonPath('rows.total', 1)
+        ->assertJsonPath('rows.data.0.student_id', $student->id)
+        ->assertJsonPath('rows.data.0.activity_batch_id', null)
+        ->assertJsonPath('rows.data.0.activity_batch_name', 'Unavailable');
+
+    $this->getJson('/api/admin/reports?'.http_build_query([
+        'report' => 'category_progress', 'batch_basis' => 'activity', 'batch_id' => $currentBatch->id,
     ]))->assertOk()->assertJsonPath('rows.total', 0);
 });
 

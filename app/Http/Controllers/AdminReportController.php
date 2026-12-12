@@ -24,6 +24,7 @@ class AdminReportController extends Controller
             'report' => ['required', 'string', 'in:'.implode(',', self::REPORTS)],
             'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'batch_id' => ['nullable', 'string', 'regex:/^(none|[1-9][0-9]*)$/'],
+            'batch_basis' => ['nullable', 'in:current,activity'],
             'meeting_id' => ['nullable', 'integer', 'min:1'],
             'occurrence_uuid' => ['nullable', 'string', 'max:191'],
             'date_from' => ['nullable', 'date_format:Y-m-d'],
@@ -47,7 +48,14 @@ class AdminReportController extends Controller
             throw ValidationException::withMessages(['pace_group' => 'Choose a valid pace group or No Pace Group.']);
         }
 
-        if ($filters['report'] !== 'pace_report') {
+        if (isset($filters['batch_basis']) && ! $this->supportsBatchBasis($filters['report'])) {
+            throw ValidationException::withMessages(['batch_basis' => 'This report only supports its report-specific batch basis.']);
+        }
+        if ($this->supportsBatchBasis($filters['report'])) {
+            $filters['batch_basis'] ??= $this->defaultBatchBasis($filters['report']);
+        }
+
+        if (($filters['batch_basis'] ?? null) === 'activity') {
             $this->constrainBatchDateRange($filters);
         }
         if (($filters['date_from'] ?? null) && ($filters['date_to'] ?? null) && $filters['date_to'] < $filters['date_from']) {
@@ -181,7 +189,7 @@ class AdminReportController extends Controller
         HistoricalBatchScope::join($query, 'p.student_id', 'p.completed_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
-        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyLearningBatchFilter($query, $filters, 'p.student_id');
         $this->applyProgressFilters($query, $filters, 'lesson_completion');
 
         return $query->groupBy('l.id', 'l.title', 'l.sort_order', 'l.category_id', 'c.name', 'report_batch_membership.zoom_batch_id', 'report_batch.name', 'current_report_membership.zoom_batch_id', 'current_report_batch.name')
@@ -205,7 +213,7 @@ class AdminReportController extends Controller
         HistoricalBatchScope::join($query, 'p.student_id', 'p.completed_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'p.completed_at');
-        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyLearningBatchFilter($query, $filters, 'u.id');
         $this->applyProgressFilters($query, $filters, 'student_completion');
 
         return $query->groupBy('u.id', 'u.name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
@@ -246,20 +254,11 @@ class AdminReportController extends Controller
             ->where(fn ($eligible) => $eligible->whereExists(fn ($lesson) => $lesson->selectRaw('1')->from('lessons as eligible_lesson')->whereColumn('eligible_lesson.category_id', 'c.id')->where('eligible_lesson.is_published', true))
                 ->orWhereExists(fn ($history) => $history->selectRaw('1')->from('student_category_progress as eligible_history')->whereColumn('eligible_history.category_id', 'c.id')));
         $this->applyCategory($query, $filters, 'c.id');
-        if (isset($filters['batch_id'])) {
-            if ($filters['batch_id'] === 'none') {
-                $query->whereNotExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')->whereColumn('roster_batch.student_id', 'u.id')->where('roster_batch.status', 'active'));
-            } else {
-                $query->whereExists(fn ($membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as roster_batch')
-                    ->whereColumn('roster_batch.student_id', 'u.id')->where('roster_batch.status', 'active')->where('roster_batch.zoom_batch_id', (int) $filters['batch_id'])
-                    ->whereNotExists(fn ($newer) => $newer->selectRaw('1')->from('zoom_batch_memberships as newer_roster_batch')
-                        ->whereColumn('newer_roster_batch.student_id', 'roster_batch.student_id')->where('newer_roster_batch.status', 'active')->whereColumn('newer_roster_batch.id', '>', 'roster_batch.id')));
-            }
-        }
+        $this->applyLearningBatchFilter($query, $filters, 'u.id');
         $this->applyProgressFilters($query, $filters, 'category_progress');
 
         return $query->orderBy('c.sort_order')->orderBy('c.id')->orderBy('u.name')->orderBy('u.id')->orderBy('report_batch.name')
-            ->selectRaw('COALESCE(scp.id, u.id * -1 - c.id) as id')
+            ->selectRaw('COALESCE(scp.id, -CAST(u.id AS SIGNED) - CAST(c.id AS SIGNED)) as id')
             ->addSelect(['u.id as student_id', 'u.name as student_name', 'u.pseudocode', 'u.pace_group', 'pg.weekly_target', 'c.name as category_name'])
             ->addSelect('report_batch_membership.zoom_batch_id as activity_batch_id')->selectRaw("COALESCE(report_batch.name, 'Unavailable') as activity_batch_name")
             ->selectSub($this->currentBatchName('u.id'), 'current_batch_name')->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
@@ -280,7 +279,7 @@ class AdminReportController extends Controller
         HistoricalBatchScope::join($query, 'r.student_id', 'r.submitted_at');
         $this->applyCategory($query, $filters, 'l.category_id');
         $this->applyDates($query, $filters, 'r.submitted_at');
-        HistoricalBatchScope::filter($query, $filters['batch_id'] ?? null);
+        $this->applyLearningBatchFilter($query, $filters, 'r.student_id');
         $this->applyProgressFilters($query, $filters, 'realizations');
 
         return $query->groupBy('c.id', 'c.name', 'l.id', 'l.title', 'u.id', 'u.name', 'u.pseudocode', 'report_batch_membership.zoom_batch_id', 'report_batch.name')
@@ -328,14 +327,26 @@ class AdminReportController extends Controller
             ->leftJoin('categories as cat', 'cat.id', '=', 'zs.category_id')
             ->leftJoin('users as u', 'u.id', '=', 'ar.student_id')
             ->when(! empty($filters['category_id']), fn ($q) => $q->where('zs.category_id', (int) $filters['category_id']))
-            ->when(($filters['batch_id'] ?? null) === 'none', fn ($q) => $q->whereNull('zs.zoom_batch_id'))
-            ->when(! empty($filters['batch_id']) && $filters['batch_id'] !== 'none', fn ($q) => $q->where('zs.zoom_batch_id', (int) $filters['batch_id']))
             ->when($filters['meeting_id'] ?? null, fn ($q, $id) => $q->where('zs.id', $id))
             ->when($filters['occurrence_uuid'] ?? null, fn ($q, $uuid) => $q->where('ar.zoom_meeting_uuid', $uuid))
             ->when(($filters['status'] ?? 'all') === 'matched', fn ($q) => $q->whereIn('ar.match_status', ['matched', 'manually_matched']))
             ->when(($filters['status'] ?? 'all') === 'unmatched', fn ($q) => $q->where('ar.match_status', 'unmatched'))
             ->when($filters['date_from'] ?? null, fn ($q, $date) => $q->where('ar.joined_at', '>=', Carbon::parse($date, config('app.timezone'))->startOfDay()->utc()))
             ->when($filters['date_to'] ?? null, fn ($q, $date) => $q->where('ar.joined_at', '<=', Carbon::parse($date, config('app.timezone'))->endOfDay()->utc()))
+            ;
+
+        if (isset($filters['batch_id'])) {
+            if (($filters['batch_basis'] ?? 'activity') === 'activity') {
+                $filters['batch_id'] === 'none'
+                    ? $query->whereNull('zs.zoom_batch_id')
+                    : $query->where('zs.zoom_batch_id', (int) $filters['batch_id']);
+            } else {
+                $query->whereNotNull('ar.student_id');
+                $this->applyCurrentBatchFilter($query, $filters['batch_id'], 'ar.student_id');
+            }
+        }
+
+        $records = $query
             ->select([
                 'ar.id', 'ar.zoom_meeting_uuid', 'ar.student_id', 'ar.registrant_id', 'ar.participant_id', 'ar.participant_pseudocode',
                 'ar.participant_name', 'ar.participant_email', 'ar.joined_at', 'ar.left_at', 'ar.duration_seconds', 'ar.match_status', 'ar.matching_method', 'ar.raw_data',
@@ -345,7 +356,7 @@ class AdminReportController extends Controller
             ->selectSub($this->currentBatchId('u.id'), 'current_batch_id')
             ->orderBy('zs.id')->orderBy('ar.zoom_meeting_uuid')->orderBy('ar.joined_at')->get();
 
-        $groups = $query->groupBy(function ($record): string {
+        $groups = $records->groupBy(function ($record): string {
             $matched = in_array($record->match_status, ['matched', 'manually_matched'], true) && $record->student_id !== null;
             $identity = $matched ? 'student:'.$record->student_id
                 : ($record->registrant_id ? 'registrant:'.$record->registrant_id
@@ -556,15 +567,56 @@ class AdminReportController extends Controller
 
     private function reportFilterLabels(array $filters): array
     {
-        return ['Category ID' => $filters['category_id'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All',
+        $labels = ['Category ID' => $filters['category_id'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All'];
+        if (isset($filters['batch_basis'])) $labels['Batch filter based on'] = ucfirst($filters['batch_basis']).' Batch';
+        return $labels + [
             'Pace group' => ($filters['pace_group'] ?? null) === 'none' ? 'No Pace Group' : ($filters['pace_group'] ?? 'All'),
             'Search' => $filters['search'] ?? 'All', 'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All'];
     }
 
     private function attendanceFilterLabels(array $filters): array
     {
-        return ['Category ID' => $filters['category_id'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All', 'Meeting ID' => $filters['meeting_id'] ?? 'All',
+        return ['Category ID' => $filters['category_id'] ?? 'All', 'Batch ID' => $filters['batch_id'] ?? 'All',
+            'Batch filter based on' => ucfirst($filters['batch_basis'] ?? 'activity').' Batch', 'Meeting ID' => $filters['meeting_id'] ?? 'All',
             'From' => $filters['date_from'] ?? 'All', 'To' => $filters['date_to'] ?? 'All', 'Attendance status' => $filters['status'] ?? 'all'];
+    }
+
+    private function supportsBatchBasis(string $report): bool
+    {
+        return in_array($report, ['lesson_completion', 'student_completion', 'category_progress', 'realizations', 'meeting_attendance'], true);
+    }
+
+    private function defaultBatchBasis(string $report): string
+    {
+        return in_array($report, ['student_completion', 'category_progress'], true) ? 'current' : 'activity';
+    }
+
+    private function applyLearningBatchFilter(Builder $query, array $filters, string $studentColumn): void
+    {
+        if (! isset($filters['batch_id'])) return;
+
+        if (($filters['batch_basis'] ?? 'activity') === 'activity') {
+            HistoricalBatchScope::filter($query, $filters['batch_id']);
+            return;
+        }
+
+        $this->applyCurrentBatchFilter($query, $filters['batch_id'], $studentColumn);
+    }
+
+    private function applyCurrentBatchFilter(Builder $query, string $batchId, string $studentColumn): void
+    {
+        if ($batchId === 'none') {
+            $query->whereNotExists(fn (Builder $membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as current_filter_membership')
+                ->whereColumn('current_filter_membership.student_id', $studentColumn)->where('current_filter_membership.status', 'active'));
+            return;
+        }
+
+        $query->whereExists(fn (Builder $membership) => $membership->selectRaw('1')->from('zoom_batch_memberships as current_filter_membership')
+            ->whereColumn('current_filter_membership.student_id', $studentColumn)->where('current_filter_membership.status', 'active')
+            ->where('current_filter_membership.zoom_batch_id', (int) $batchId)
+            ->whereNotExists(fn (Builder $newer) => $newer->selectRaw('1')->from('zoom_batch_memberships as newer_current_filter_membership')
+                ->whereColumn('newer_current_filter_membership.student_id', 'current_filter_membership.student_id')->where('newer_current_filter_membership.status', 'active')
+                ->whereColumn('newer_current_filter_membership.id', '>', 'current_filter_membership.id')));
     }
 
     private function durationText(int $seconds): string
