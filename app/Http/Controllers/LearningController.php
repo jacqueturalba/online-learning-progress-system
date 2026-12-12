@@ -162,7 +162,7 @@ class LearningController extends Controller
     {
         abort_unless($request->user()->role === 'member', 403);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed(), 404);
-        abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id), 404);
+        abort_unless(StudentLessonAccess::allows($request->user()->id, $lesson->id, true), 404);
         abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
         $token = Str::random(64);
         $expiresAt = now()->addMinutes($this->playbackSessionMinutes());
@@ -185,7 +185,7 @@ class LearningController extends Controller
             && hash_equals((string) ($session['session_hash'] ?? ''), hash_hmac('sha256', $request->session()->token(), config('app.key'))), 403);
         $this->assertOfficialPlayerRequest($request);
         abort_unless($lesson->is_published && $lesson->category?->is_active && !$lesson->category?->trashed()
-            && StudentLessonAccess::allows($request->user()->id, $lesson->id), 404);
+            && StudentLessonAccess::allows($request->user()->id, $lesson->id, true), 404);
         abort_unless($lesson->video_path && Storage::disk('local')->exists($lesson->video_path), 404);
         return $this->streamLessonVideo($request, $lesson, $cacheKey);
     }

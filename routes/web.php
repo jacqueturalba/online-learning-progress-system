@@ -207,6 +207,10 @@ Route::prefix('/member')->middleware(['auth', 'role:member'])->group(function ()
 });
 Route::prefix('/api/member')->middleware(['auth', 'role:member'])->group(function (): void {
     Route::get('/dashboard', [App\Http\Controllers\MemberPortalController::class, 'dashboard']);
+    Route::get('/learning', [App\Http\Controllers\MemberLearningExperienceController::class, 'index']);
+    Route::put('/lessons/{lesson}/progress', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveProgress'])->whereNumber('lesson')->middleware('throttle:60,1');
+    Route::post('/lessons/{lesson}/realizations', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveRealization'])->whereNumber('lesson')->middleware('throttle:10,1');
+    Route::put('/lessons/{lesson}/realizations', [App\Http\Controllers\MemberLearningExperienceController::class, 'saveRealization'])->whereNumber('lesson')->middleware('throttle:10,1');
     Route::get('/student-view', [App\Http\Controllers\LearningController::class, 'memberStudentView']);
     Route::get('/students/{student}', [App\Http\Controllers\MemberPortalController::class, 'studentContext'])->whereNumber('student');
     Route::get('/reports', [App\Http\Controllers\MemberReportController::class, '__invoke']);
